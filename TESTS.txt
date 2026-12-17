@@ -1,0 +1,40 @@
+test_ambiguous_profile (test_core.CoreTests.test_ambiguous_profile) ... ok
+test_cli_defaults_to_read_only (test_core.CoreTests.test_cli_defaults_to_read_only) ... ok
+test_completion_extension_preserves_bits (test_core.CoreTests.test_completion_extension_preserves_bits) ... ok
+test_disconnect_no_blind_retry (test_core.CoreTests.test_disconnect_no_blind_retry) ... ok
+test_final_journal (test_core.CoreTests.test_final_journal) ... ok
+test_ignored_write_detected (test_core.CoreTests.test_ignored_write_detected) ... ok
+test_journal_before_first_write (test_core.CoreTests.test_journal_before_first_write) ... ok
+test_known_models (test_core.CoreTests.test_known_models) ... ok
+test_missing_service_confirmation (test_core.CoreTests.test_missing_service_confirmation) ... ok
+test_model_mismatch (test_core.CoreTests.test_model_mismatch) ... ok
+test_other_brand (test_core.CoreTests.test_other_brand) ... ok
+test_plan_never_writes (test_core.CoreTests.test_plan_never_writes) ... ok
+test_profile_alias (test_core.CoreTests.test_profile_alias) ... ok
+test_read_error_no_write (test_core.CoreTests.test_read_error_no_write) ... ok
+test_serial_mismatch (test_core.CoreTests.test_serial_mismatch) ... ok
+test_stale_plan (test_core.CoreTests.test_stale_plan) ... ok
+test_tampered_plan (test_core.CoreTests.test_tampered_plan) ... ok
+test_unknown_profile (test_core.CoreTests.test_unknown_profile) ... ok
+test_unverified_completion_live_block (test_core.CoreTests.test_unverified_completion_live_block) ... ok
+test_write_only_when_needed (test_core.CoreTests.test_write_only_when_needed) ... ok
+test_identity (test_core.ProtocolTests.test_identity) ... ok
+test_read_frame_matches_documentation (test_core.ProtocolTests.test_read_frame_matches_documentation) ... ok
+test_read_long_address (test_core.ProtocolTests.test_read_long_address) ... ok
+test_read_short_address (test_core.ProtocolTests.test_read_short_address) ... ok
+test_read_wrong_address (test_core.ProtocolTests.test_read_wrong_address) ... ok
+test_write_denied (test_core.ProtocolTests.test_write_denied) ... ok
+test_write_frame_matches_documentation (test_core.ProtocolTests.test_write_frame_matches_documentation) ... ok
+test_bad_community (test_core.SnmpTests.test_bad_community) ... ok
+test_bad_oid (test_core.SnmpTests.test_bad_oid) ... ok
+test_get_encoding (test_core.SnmpTests.test_get_encoding) ... ok
+test_long_oid_arcs (test_core.SnmpTests.test_long_oid_arcs) ... ok
+test_request_id (test_core.SnmpTests.test_request_id) ... ok
+test_response (test_core.SnmpTests.test_response) ... ok
+test_snmp_error (test_core.SnmpTests.test_snmp_error) ... ok
+test_truncated (test_core.SnmpTests.test_truncated) ... ok
+
+----------------------------------------------------------------------
+Ran 35 tests in 0.423s
+
+OK

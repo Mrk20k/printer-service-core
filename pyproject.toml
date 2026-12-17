@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "printer-service-core"
+version = "0.1.0"
+description = "Modular Epson waste ink service engine"
+requires-python = ">=3.11"
+license = {text = "AGPL-3.0-or-later"}
+dependencies = []
+[project.optional-dependencies]
+usb = ["pyusb>=1.2"]
+[project.scripts]
+printer-core = "printer_core.cli:main"
+[tool.setuptools]
+packages = ["printer_core", "reinkpy"]
+[tool.setuptools.package-data]
+reinkpy = ["epson.toml"]
