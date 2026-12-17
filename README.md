@@ -1,12 +1,12 @@
-# Printer Service Core — v0.3.0
+# Printer Service Core — v0.4.0
 
 Prototyp silnika serwisowego Epson z trybem laboratoryjnym. Nie wymaga serwera WIC, nie modyfikuje WIC i nie wykorzystuje jego kodu ani danych. Wersja źródłowa Python 3.11+ (testowana offline na Python 3.12). Projekt zawiera oryginalną bazę i transport D4 ReInkPy na licencji AGPL-3.0-or-later; patrz LICENSE i UPSTREAM.md. Jest to wersja developerska, a nie gotowy produkt zamknięty lub certyfikowane narzędzie serwisowe.
 
-## Serwer licencyjny (od v0.3.0)
+## Serwer licencyjny (od v0.4.0)
 
 Osobny serwer Linux: FastAPI/Uvicorn, SQLite, klucze i kredyty; klient pobiera ramki z serwera, a następnie komunikuje się z drukarką lokalnie. Instalacja, konfiguracja LAN/HTTPS i testy: **[Instrukcja serwera licencyjnego](docs/LICENSE_SERVER.md)**.
 
-Jest to MVP dla zaufanej sieci lokalnej, nie publiczny serwer płatności. Przepływ live jest wyłączony domyślnie; nie zmieniono dotychczasowego trybu developerskiego i jego zabezpieczeń.
+Sprzedaż kodów poza systemem (np. Allegro) z unikatowym identyfikatorem zamówienia. Kredyty LIVE są rezerwowane przy wydaniu komend i rozliczane po ponownym odczycie po restarcie; niepowodzenia po wydaniu komend wymagają weryfikacji i ewentualnego zwolnienia rezerwacji. Jest to MVP dla zaufanej sieci lokalnej, nie publiczny serwer płatności. Przepływ live jest wyłączony domyślnie; nie zmieniono dotychczasowego trybu developerskiego i jego zabezpieczeń.
 
 ## Bezpieczeństwo i ograniczenia
 
@@ -140,7 +140,7 @@ print(result.state)
 
 ProfileRepository jest wstrzykiwane, więc przyszły SQLProfileRepository może zwracać ten sam obiekt Profile bez zmian w silniku. Journal może być zastąpiony implementacją transakcyjną. Transport umożliwia dodanie Windows USBPRINT. Profile.completion_masks obsługuje jawnie zdefiniowaną modyfikację bitową po zapisie liczników — dopiero po odrębnej weryfikacji konkretnego modelu i firmware. Test tego rozszerzenia jest syntetyczny, nie jest dowodem poprawnej procedury sprzętowej.
 
-Wersja 0.3.0 zawiera odrębny licencjonowany przepływ z generatorem komend na serwerze i rozliczeniami SQLite. Repozytorium nadal zawiera lokalny tryb developerski z bazą modeli. Nie wydawaj prototypu jako odpornego na obchodzenie płatnego klienta — statyczne ramki nie są chronione przed powtórzeniem na poziomie firmware.
+Wersja 0.4.0 zawiera odrębny licencjonowany przepływ z generatorem komend na serwerze i rozliczeniami SQLite. Repozytorium nadal zawiera lokalny tryb developerski z bazą modeli. Nie wydawaj prototypu jako odpornego na obchodzenie płatnego klienta — statyczne ramki nie są chronione przed powtórzeniem na poziomie firmware.
 
 ## Testy
 

@@ -8,7 +8,7 @@ from .common import API_VERSION, MAX_BODY, ApiError
 
 
 def create_app(service, *, sandbox_only=False):
-    app = FastAPI(title="Printer License API", version="1", docs_url=None,
+    app = FastAPI(title="Printer License API", version="2", docs_url=None,
                   redoc_url=None, openapi_url=None)
 
     @app.exception_handler(ApiError)
@@ -46,20 +46,32 @@ def create_app(service, *, sandbox_only=False):
     def health():
         return {"status": "ok", "api_version": API_VERSION}
 
-    @app.get("/v1/balance")
+    @app.get("/v2/balance")
     def balance(authorization: str | None = Header(default=None)):
         return service.balance(token(authorization))
 
-    @app.post("/v1/prepare")
+    @app.post("/v2/prepare")
     def prepare(body: dict, authorization: str | None = Header(default=None)):
         return service.prepare(token(authorization), body)
 
-    @app.post("/v1/authorize")
+    @app.post("/v2/authorize")
     def authorize(body: dict, authorization: str | None = Header(default=None)):
         return service.authorize(token(authorization), body)
 
-    @app.post("/v1/report")
+    @app.post("/v2/report")
     def report(body: dict, authorization: str | None = Header(default=None)):
         return service.report(token(authorization), body)
+
+    @app.post("/v2/operation")
+    def operation(body: dict, authorization: str | None = Header(default=None)):
+        return service.operation(token(authorization),body)
+
+    @app.post("/v2/verification_plan")
+    def verification_plan(body: dict, authorization: str | None = Header(default=None)):
+        return service.verification_plan(token(authorization),body)
+
+    @app.post("/v2/finalize")
+    def finalize(body: dict, authorization: str | None = Header(default=None)):
+        return service.finalize(token(authorization),body)
 
     return app

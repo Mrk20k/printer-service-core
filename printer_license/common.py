@@ -8,7 +8,7 @@ from dataclasses import asdict
 from printer_core.models import PrinterIdentity, Profile, ServiceError
 from printer_core.profiles import normalize
 
-API_VERSION = 1
+API_VERSION = 2
 MAX_STEPS = 64
 MAX_BODY = 32768
 MODES = ("sandbox", "live")

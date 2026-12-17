@@ -18,6 +18,7 @@ def main(argv=None):
     issue.add_argument("--kind", choices=("sandbox","live"),required=True)
     issue.add_argument("--credits",type=int,required=True)
     issue.add_argument("--label",default="")
+    issue.add_argument("--order-ref",help="Unikalny identyfikator zamówienia, np. allegro:12345")
     topup = sub.add_parser("topup")
     topup.add_argument("--license-id",required=True)
     topup.add_argument("--credits",type=int,required=True)
@@ -25,6 +26,10 @@ def main(argv=None):
     revoke.add_argument("--license-id",required=True)
     sub.add_parser("keys")
     sub.add_parser("operations")
+    resolve = sub.add_parser("resolve",help="Rozlicz lub zwolnij rezerwację po weryfikacji")
+    resolve.add_argument("--operation-id",required=True)
+    resolve.add_argument("--decision",choices=("release","settle"),required=True)
+    resolve.add_argument("--reason",required=True)
     serve = sub.add_parser("serve")
     serve.add_argument("--host",default="127.0.0.1")
     serve.add_argument("--port",type=int,default=8443)
@@ -59,7 +64,7 @@ def main(argv=None):
         if a.action=="init":
             result={"initialized":True}
         elif a.action=="issue":
-            result=svc.issue_key(a.kind,a.credits,a.label)
+            result=svc.issue_key(a.kind,a.credits,a.label,a.order_ref)
         elif a.action=="topup":
             result=svc.topup(a.license_id,a.credits)
         elif a.action=="revoke":
@@ -67,6 +72,8 @@ def main(argv=None):
             result={"revoked":True}
         elif a.action=="keys":
             result=svc.list_keys()
+        elif a.action=="resolve":
+            result=svc.resolve(a.operation_id,a.decision,a.reason)
         else:
             result=svc.list_operations()
         print(json.dumps(result,indent=2,ensure_ascii=False))

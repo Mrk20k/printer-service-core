@@ -57,16 +57,16 @@ class TLSLoopbackTest(unittest.TestCase):
                 else:
                     self.fail("TLS server did not start")
                 with self.assertRaises(NetworkError):
-                    HttpApi(url,token).request("GET","/v1/balance")
+                    HttpApi(url,token).request("GET","/v2/balance")
                 api=HttpApi(url,token,ca_file=str(cert))
-                self.assertEqual(api.request("GET","/v1/balance")["credits"],2)
+                self.assertEqual(api.request("GET","/v2/balance")["credits"],2)
                 sim=Simulator("L3160",SandboxProfiles(),lab_mode=True)
                 client=LicensedClient(api,sim,JsonlJournal(root/"journals"))
                 result=client.reset("L3160",apply=True,confirm_serial=sim.identity.serial)
                 self.assertEqual(result["state"],"memory_verified")
                 self.assertTrue(result["reported"])
                 self.assertEqual(result["credits_remaining"],1)
-                self.assertEqual(api.request("GET","/v1/balance")["credits"],1)
+                self.assertEqual(api.request("GET","/v2/balance")["credits"],1)
             finally:
                 process.terminate()
                 try:

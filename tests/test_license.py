@@ -31,7 +31,7 @@ class DirectApi:
     def __init__(self, service,key):
         self.service,self.key = service,key
     def request(self, method,path,body=None):
-        if path == "/v1/balance":
+        if path == "/v2/balance":
             return self.service.balance(self.key)
         return getattr(self.service,path.rsplit("/",1)[1])(self.key,body)
 
@@ -82,13 +82,16 @@ class LicenseTests(unittest.TestCase):
         with self.assertRaises(ApiError):
             self.prepare(request_id=req,device=dataclasses.replace(self.identity,firmware="DIFFERENT"))
 
-    def test_authorize_one_debit_idempotent(self):
+    def test_authorize_one_reservation_idempotent(self):
         body=self.body(self.prepare())
         a=self.svc.authorize(self.key["key"],body)
         b=self.svc.authorize(self.key["key"],body)
         self.assertEqual(a,b)
-        self.assertEqual(a["debited"],1)
+        self.assertEqual(a["debited"],0)
+        self.assertEqual(a["reserved"],1)
         self.assertEqual(self.svc.balance(self.key["key"])["credits"],0)
+        self.assertEqual(self.svc.balance(self.key["key"])["reserved_credits"],1)
+        self.assertEqual(self.svc.balance(self.key["key"])["spent_credits"],0)
         with contextlib.closing(self.svc._connect()) as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM ledger WHERE delta=-1").fetchone()[0],1)
 
@@ -147,7 +150,8 @@ class LicenseTests(unittest.TestCase):
         with self.assertRaises(ApiError):
             live.authorize(key,self.body(prep))
         result=live.authorize(key,self.body(prep,serviced=True))
-        self.assertEqual(result["debited"],1)
+        self.assertEqual(result["debited"],0)
+        self.assertEqual(result["reserved"],1)
         real=TomlProfiles().get(PrinterIdentity("L3160","TEST-DEVICE"))
         item=result["steps"][0]
         self.assertEqual(item["write_frame"],write_frame(real,item["address"],item["after"]).hex())
@@ -182,7 +186,7 @@ class LicenseTests(unittest.TestCase):
                 return exc.status
         with ThreadPoolExecutor(max_workers=2) as pool:
             result=list(pool.map(call,bodies))
-        self.assertCountEqual(result,["issued",402])
+        self.assertCountEqual(result,["issued",409])
         self.assertEqual(self.svc.balance(self.key["key"])["credits"],0)
 
     def test_parallel_same_operation(self):
@@ -195,9 +199,11 @@ class LicenseTests(unittest.TestCase):
     def test_report_idempotent_and_no_reissue(self):
         plan=self.svc.authorize(self.key["key"],self.body(self.prepare()))
         report={"operation_id":plan["operation_id"],"state":"memory_verified",
-                "verified_changes":sum(x["write_frame"] is not None for x in plan["steps"])}
+                "verified_changes":sum(x["write_frame"] is not None for x in plan["steps"]),
+                "observed":[{"address":x["address"],"value":x["after"]} for x in plan["steps"]]}
         self.assertEqual(self.svc.report(self.key["key"],report),self.svc.report(self.key["key"],report))
         report["state"]="interrupted"
+        report["observed"]=None
         with self.assertRaises(ApiError):
             self.svc.report(self.key["key"],report)
         self.assertEqual(self.svc.balance(self.key["key"])["credits"],0)
@@ -212,7 +218,7 @@ class LicenseTests(unittest.TestCase):
         p=self.svc.authorize(self.key["key"],self.body(self.prepare()))
         self.svc.revoke(self.key["license_id"])
         self.assertTrue(self.svc.report(self.key["key"],{"operation_id":p["operation_id"],
-                                                        "state":"interrupted","verified_changes":0})["reported"])
+                                                        "state":"interrupted","verified_changes":0,"observed":None})["reported"])
 
     def client(self,fault=None,api=None):
         t=Simulator("L3160",SandboxProfiles(),lab_mode=True,fault=fault)
@@ -241,13 +247,15 @@ class LicenseTests(unittest.TestCase):
         self.assertEqual(result["state"],"no_change")
         self.assertEqual(result["debited"],0)
 
-    def test_client_fault_reported_no_refund(self):
+    def test_sandbox_fault_releases_credit(self):
         t,c=self.client(fault="ignored")
         result=c.reset("L3160",apply=True,confirm_serial=t.identity.serial)
         self.assertEqual(result["state"],"interrupted")
         self.assertTrue(result["reported"])
         self.assertEqual(t.write_count,2)
-        self.assertEqual(self.svc.balance(self.key["key"])["credits"],0)
+        self.assertEqual(result["billing_state"],"released")
+        self.assertEqual(result["debited"],0)
+        self.assertEqual(self.svc.balance(self.key["key"])["credits"],1)
 
     def test_network_retry_authorize_once(self):
         underlying=DirectApi(self.svc,self.key["key"])
@@ -255,7 +263,7 @@ class LicenseTests(unittest.TestCase):
             lost=False
             def request(self,method,path,body=None):
                 out=underlying.request(method,path,body)
-                if path == "/v1/authorize" and not self.lost:
+                if path == "/v2/authorize" and not self.lost:
                     self.lost=True
                     raise NetworkError("Lost response after debit")
                 return out
@@ -269,7 +277,7 @@ class LicenseTests(unittest.TestCase):
         class Bad(DirectApi):
             def request(self,method,path,body=None):
                 out=underlying.request(method,path,body)
-                if path == "/v1/authorize":
+                if path == "/v2/authorize":
                     for step in out["steps"]:
                         if step["write_frame"] is not None:
                             step["write_frame"]="00"
@@ -297,7 +305,15 @@ class LicenseTests(unittest.TestCase):
         self.assertEqual(result["state"],"memory_verified")
         self.assertTrue(result["restart_required"])
         self.assertTrue(result["reported"])
+        self.assertEqual(result["billing_state"],"held")
+        self.assertEqual(result["debited"],0)
         self.assertEqual(live.balance(key)["credits"],0)
+        self.assertEqual(live.balance(key)["spent_credits"],0)
+        result=client.confirm("L3160",result["operation_id"],restart_confirmed=True)
+        self.assertTrue(result["post_restart_verified"])
+        self.assertEqual(result["billing_state"],"settled")
+        self.assertEqual(live.balance(key)["spent_credits"],1)
+        self.assertEqual(live.balance(key)["reserved_credits"],0)
 
     def test_client_wrong_serial_does_not_debit(self):
         t,c=self.client()
@@ -330,20 +346,20 @@ class HttpTests(unittest.TestCase):
     def test_routes(self):
         with TestClient(create_app(self.svc,sandbox_only=True)) as c:
             self.assertEqual(c.get("/health").json()["status"],"ok")
-            self.assertEqual(c.get("/v1/balance").status_code,401)
-            self.assertEqual(c.get("/v1/balance",headers=self.headers).json()["credits"],2)
+            self.assertEqual(c.get("/v2/balance").status_code,401)
+            self.assertEqual(c.get("/v2/balance",headers=self.headers).json()["credits"],2)
             payload={"request_id":uuid4().hex,"mode":"sandbox",
                      "device":dataclasses.asdict(PrinterIdentity("L3160","SIMULATED-0001",firmware="SIM"))}
-            p=c.post("/v1/prepare",json=payload,headers=self.headers)
+            p=c.post("/v2/prepare",json=payload,headers=self.headers)
             self.assertEqual(p.status_code,200)
             body={"operation_id":p.json()["operation_id"],"confirm_serial":"SIMULATED-0001","absorber_serviced":False,
                   "observed":[{"address":s["address"],"value":s["target"] ^ 1} for s in p.json()["steps"]]}
-            q=c.post("/v1/authorize",json=body,headers=self.headers)
+            q=c.post("/v2/authorize",json=body,headers=self.headers)
             self.assertEqual(q.status_code,200)
             self.assertEqual(q.json()["credits_remaining"],1)
-            self.assertEqual(c.post("/v1/authorize",json=body,headers=self.headers).json(),q.json())
-            self.assertEqual(c.get("/v1/balance",headers=self.headers).headers["cache-control"],"no-store")
-            self.assertEqual(c.post("/v1/prepare",json={"x":"a"*33000},headers=self.headers).status_code,413)
-            self.assertEqual(c.post("/v1/prepare",json=[],headers=self.headers).status_code,400)
+            self.assertEqual(c.post("/v2/authorize",json=body,headers=self.headers).json(),q.json())
+            self.assertEqual(c.get("/v2/balance",headers=self.headers).headers["cache-control"],"no-store")
+            self.assertEqual(c.post("/v2/prepare",json={"x":"a"*33000},headers=self.headers).status_code,413)
+            self.assertEqual(c.post("/v2/prepare",json=[],headers=self.headers).status_code,400)
             live=self.svc.issue_key("live",1)["key"]
-            self.assertEqual(c.get("/v1/balance",headers={"Authorization":"Bearer "+live}).status_code,403)
+            self.assertEqual(c.get("/v2/balance",headers={"Authorization":"Bearer "+live}).status_code,403)

@@ -20,7 +20,7 @@ from printer_core.engine import now
 from printer_core.journal import JsonlJournal
 from printer_core.models import ServiceError
 from printer_core.profiles import normalize
-from printer_core.protocol import parse_read, parse_write
+from printer_core.protocol import command, parse_read, parse_write
 from printer_core.snmp import SnmpTransport
 from printer_core.transports import Simulator, UsbD4Transport
 
@@ -124,13 +124,13 @@ class LicensedClient:
     def _read(self, frame, address, width):
         return parse_read(self.transport.exchange(frame), address, width)
 
-    def _prepared(self, response, ident, mode, rid):
+    def _prepared(self, response, ident, mode, rid, *, allowed_states=("prepared","issued","no_change")):
         exact_fields(response, ("api_version","operation_id","request_id","mode","state","device",
                                "profile","expires_at","credits_remaining","read_width","write_width","steps"))
         opid = hex_id(response["operation_id"])
         if (response["api_version"] != API_VERSION or response["request_id"] != rid
                 or response["mode"] != mode or identity_from_dict(response["device"]) != ident
-                or response["state"] not in ("prepared","issued","no_change")
+                or response["state"] not in allowed_states
                 or not isinstance(response["profile"], str)
                 or not re.fullmatch(r"[a-f0-9]{64}",response["profile"])):
             raise ServiceError("Plan serwera dotyczy innej operacji lub urządzenia.")
@@ -156,15 +156,17 @@ class LicensedClient:
 
     def _authorized(self, response, prep, ident, observed, steps, wwidth):
         exact_fields(response, ("api_version","operation_id","mode","device","profile",
-                                "state","expires_at","debited","credits_remaining","steps"))
+                                "state","expires_at","debited","reserved","billing_state","credits_remaining","steps"))
         if (response["api_version"] != API_VERSION or response["operation_id"] != prep["operation_id"]
                 or response["mode"] != prep["mode"] or response["profile"] != prep["profile"]
                 or identity_from_dict(response["device"]) != ident):
             raise ServiceError("Autoryzacja nie odpowiada planowi.")
         count = sum(item["value"] != target for item,(_,target,_) in zip(observed,steps))
         state = "issued" if count else "no_change"
-        if response["state"] != state or self._int(response["debited"],0,1) != bool(count):
-            raise ServiceError("Nieprawidłowy stan rozliczenia.")
+        if (response["state"] != state or self._int(response["debited"],0,1)!=0
+                or self._int(response["reserved"],0,1)!=bool(count)
+                or response["billing_state"] != ("held" if count else "none")):
+            raise ServiceError("Nieprawidłowy stan rezerwacji.")
         expiry = self._int(response["expires_at"],0,2**63-1)
         if self.clock() >= expiry:
             raise ServiceError("Zezwolenie na zapis wygasło.")
@@ -186,14 +188,52 @@ class LicensedClient:
             writes.append((addr,target,read,frame))
         return expiry,writes
 
-    def _report(self, opid, state, verified):
+    def _report(self, opid, state, verified, observed):
         try:
-            ret = self._request("POST","/v1/report",
-                                {"operation_id":opid,"state":state,"verified_changes":verified},
+            ret = self._request("POST","/v2/report",
+                                {"operation_id":opid,"state":state,"verified_changes":verified,
+                                 "observed":observed},
                                 retry_network=True)
-            return ret.get("operation_id") == opid and ret.get("state") == state and ret.get("reported") is True
+            if (ret.get("operation_id") == opid and ret.get("state") == state
+                    and ret.get("reported") is True
+                    and ret.get("billing_state") in ("held","settled","released")):
+                return ret
         except Exception:
-            return False
+            pass
+        return None
+
+    def confirm(self, expected_model, opid, *, restart_confirmed):
+        """Read-only confirmation after manual restart; never writes EEPROM."""
+        if self.transport.simulated or not self.api.secure:
+            raise ServiceError("Potwierdzenie restartu dotyczy fizycznej drukarki przez HTTPS.")
+        if not restart_confirmed:
+            raise ServiceError("Uruchom ponownie drukarkę i jawnie potwierdź restart.")
+        ident=self._identity(expected_model)
+        opid=hex_id(opid)
+        body={"operation_id":opid}
+        prep=dict(self._request("POST","/v2/verification_plan",body,retry_network=True))
+        verification_id=hex_id(prep.pop("verification_id",None))
+        if prep["operation_id"]!=opid:
+            raise ServiceError("Inna operacja.")
+        _,rwidth,_,steps=self._prepared(prep,ident,"live",prep["request_id"],
+                                       allowed_states=("issued","memory_verified","interrupted","not_attempted"))
+        observed=[{"address":a,"value":self._read(frame,a,rwidth)} for a,_,frame in steps]
+        status=self.transport.exchange(command(b"st",b"\x01"))
+        if self._identity(expected_model)!=ident:
+            raise ServiceError("Drukarka zmieniła się podczas potwierdzenia.")
+        result=self._request("POST","/v2/finalize",{"operation_id":opid,"verification_id":verification_id,
+                   "device":identity_dict(ident),"observed":observed,"st2_hex":status.hex(),
+                   "restart_confirmed":True},retry_network=True)
+        if result.get("operation_id")!=opid or type(result.get("post_restart_verified")) is not bool:
+            raise ServiceError("Nieprawidłowy wynik rozliczenia.")
+        # Local journal from original operation may not exist on a different PC.
+        try:
+            self.journal.append(opid,{"event":"post_restart_confirmation","time":now(),
+                                     "post_restart_verified":result["post_restart_verified"],
+                                     "billing_state":result.get("billing_state")})
+        except OSError:
+            pass
+        return result
 
     def reset(self, expected_model, *, apply=False, absorber_serviced=False, confirm_serial="",
               request_id=None, on_plan=lambda plan: None):
@@ -202,7 +242,7 @@ class LicensedClient:
         if mode == "live" and not self.api.secure:
             raise ServiceError("Fizyczne operacje wymagają HTTPS.")
         rid = hex_id(request_id or uuid4().hex)
-        prep = self._request("POST","/v1/prepare",
+        prep = self._request("POST","/v2/prepare",
                              {"request_id":rid,"mode":mode,"device":identity_dict(ident)}, retry_network=True)
         opid, rwidth, wwidth, steps = self._prepared(prep,ident,mode,rid)
         observed = [{"address":a,"value":self._read(frame,a,rwidth)} for a,_,frame in steps]
@@ -227,7 +267,7 @@ class LicensedClient:
         self.journal.create(opid, {"event":"prepared","time":now(), "kind":"licensed_reset", **public_plan})
         self.journal.append(opid, {"event":"authorization_requested","time":now()})
         try:
-            auth = self._request("POST","/v1/authorize",{"operation_id":opid,"observed":observed,
+            auth = self._request("POST","/v2/authorize",{"operation_id":opid,"observed":observed,
                                 "confirm_serial":confirm_serial,"absorber_serviced":absorber_serviced},
                                 retry_network=True)
             expiry,writes = self._authorized(auth,prep,ident,observed,steps,wwidth)
@@ -236,9 +276,10 @@ class LicensedClient:
             raise ServiceError(f"Nie wydano zapisu; sprawdź stan operacji {opid} na serwerze przed ponowieniem. {exc}") from exc
         if not writes:
             self.journal.append(opid, {"event":"no_change","time":now()})
-            return {"operation_id":opid,"state":"no_change","debited":0,
+            return {"operation_id":opid,"state":"no_change","debited":0,"reserved":0,"billing_state":"none",
                     "credits_remaining":auth["credits_remaining"]}
         verified = 0
+        final_observed = None
         attempted = False
         state = "not_attempted"
         error = None
@@ -258,9 +299,11 @@ class LicensedClient:
                     raise ServiceError("Odczyt zwrotny nie potwierdził zapisu.")
                 verified += 1
                 self.journal.append(opid, {"event":"verified","time":now(),"address":addr})
-            if any(self._read(frame,a,rwidth) != target for a,target,frame in steps):
+            values = [{"address":a,"value":self._read(frame,a,rwidth)} for a,_,frame in steps]
+            if any(item["value"]!=target for item,(_,target,_) in zip(values,steps)):
                 raise ServiceError("Końcowa weryfikacja pamięci nie powiodła się.")
             self.journal.append(opid, {"event":"memory_verified","time":now()})
+            final_observed=values
             state = "memory_verified"
         except Exception as exc:
             state = "interrupted" if attempted else "not_attempted"
@@ -269,12 +312,18 @@ class LicensedClient:
                 self.journal.append(opid, {"event":state,"time":now(),"error":error})
             except OSError:
                 pass
-        reported = self._report(opid,state,verified)
+        report = self._report(opid,state,verified,final_observed if state=="memory_verified" else None)
+        reported = report is not None
         try:
-            self.journal.append(opid, {"event":"report","time":now(),"reported":reported})
+            self.journal.append(opid, {"event":"report","time":now(),"reported":reported,
+                                      "billing_state":report.get("billing_state") if reported else "unknown"})
         except OSError:
             pass
-        return {"operation_id":opid,"state":state,"debited":1,"credits_remaining":auth["credits_remaining"],
+        return {"operation_id":opid,"state":state,
+                "debited":report.get("debited") if reported else None,
+                "reserved":report.get("reserved") if reported else None,
+                "billing_state":report.get("billing_state") if reported else "unknown",
+                "credits_remaining":report.get("credits_remaining") if reported else None,
                 "verified_changes":verified,"target_cells":len(steps),
                 "restart_required":state=="memory_verified" and mode=="live",
                 "reported":reported,"error":error}
@@ -282,7 +331,7 @@ class LicensedClient:
 
 def main(argv=None):
     p = ArgumentParser(description="Printer service — klient licencjonowany")
-    p.add_argument("action", choices=("balance","reset"))
+    p.add_argument("action", choices=("balance","reset","confirm","operation"))
     p.add_argument("--server", required=True)
     p.add_argument("--ca-file")
     p.add_argument("--insecure-sandbox", action="store_true")
@@ -294,6 +343,8 @@ def main(argv=None):
     p.add_argument("--absorber-serviced", action="store_true")
     p.add_argument("--confirm-serial", default="")
     p.add_argument("--request-id")
+    p.add_argument("--operation-id")
+    p.add_argument("--restart-confirmed",action="store_true")
     p.add_argument("--journal-dir", default="journals")
     a = p.parse_args(argv)
     transport = None
@@ -301,8 +352,16 @@ def main(argv=None):
         key = os.getenv("PRINTER_LICENSE_KEY") or getpass.getpass("Klucz licencyjny: ")
         api = HttpApi(a.server,key,ca_file=a.ca_file,insecure_sandbox=a.insecure_sandbox)
         if a.action == "balance":
-            print(json.dumps(api.request("GET","/v1/balance"),indent=2,ensure_ascii=False))
+            print(json.dumps(api.request("GET","/v2/balance"),indent=2,ensure_ascii=False))
             return 0
+        if a.action=="operation":
+            if not a.operation_id:
+                p.error("operation wymaga --operation-id.")
+            print(json.dumps(api.request("POST","/v2/operation",{"operation_id":hex_id(a.operation_id)}),
+                             indent=2,ensure_ascii=False))
+            return 0
+        if a.action=="confirm" and (not a.operation_id or not a.restart_confirmed or a.transport=="sim"):
+            p.error("confirm wymaga fizycznego transportu, --operation-id i --restart-confirmed.")
         if a.transport == "sim":
             if not key.startswith("PSC-S-"):
                 raise ServiceError("Symulator wymaga klucza sandbox.")
@@ -321,6 +380,10 @@ def main(argv=None):
             else:
                 transport = UsbD4Transport(a.usb_index)
         client = LicensedClient(api,transport,JsonlJournal(a.journal_dir))
+        if a.action=="confirm":
+            result=client.confirm(a.model,a.operation_id,restart_confirmed=a.restart_confirmed)
+            print(json.dumps(result,indent=2,ensure_ascii=False))
+            return 0 if result["post_restart_verified"] else 2
         result = client.reset(a.model,apply=a.apply,absorber_serviced=a.absorber_serviced,
                               confirm_serial=a.confirm_serial,request_id=a.request_id,
                               on_plan=lambda plan: print(json.dumps(plan,indent=2,ensure_ascii=False)))
