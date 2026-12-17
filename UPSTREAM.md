@@ -8,3 +8,5 @@
 - Nie użyto żadnego kodu, zasobów, ani danych z zamkniętej aplikacji WIC.
 
 W razie komercjalizacji sprawdzić warunki wszystkich licencji, w tym obowiązki dotyczące kodu źródłowego i bazy. Nie ma tu kluczy dostępu do WIC ani mechanizmów jego licencjonowania.
+
+- Dekoder ST2 (v0.2.0) opracowano na podstawie publicznego opisu identyfikatorów pól ST2 w epson_print_conf i protokołu stanu ESC/P2 (https://gimp-print.sourceforge.io/reference-html/x952.html). Symulowany licznik i błąd są własną syntetyczną fiksturą testową, nie przepisem na przepełnienie rzeczywistej drukarki.

@@ -33,8 +33,81 @@ test_request_id (test_core.SnmpTests.test_request_id) ... ok
 test_response (test_core.SnmpTests.test_response) ... ok
 test_snmp_error (test_core.SnmpTests.test_snmp_error) ... ok
 test_truncated (test_core.SnmpTests.test_truncated) ... ok
+test_backup_detects_unstable_memory (test_lab.LabTests.test_backup_detects_unstable_memory) ... ok
+test_backup_fault_never_writes (test_lab.LabTests.test_backup_fault_never_writes) ... ok
+test_backup_no_serial (test_lab.LabTests.test_backup_no_serial) ... ok
+test_backup_read_only_roundtrip (test_lab.LabTests.test_backup_read_only_roundtrip) ... ok
+test_backup_refuses_overwrite (test_lab.LabTests.test_backup_refuses_overwrite) ... ok
+test_bad_json_rejected (test_lab.LabTests.test_bad_json_rejected) ... ok
+test_checksum_rejects_corruption (test_lab.LabTests.test_checksum_rejects_corruption) ... ok
+test_cli_cycle_dry_run_and_success (test_lab.LabTests.test_cli_cycle_dry_run_and_success) ... ok
+test_cli_no_network_on_lab_cycle_or_overflow (test_lab.LabTests.test_cli_no_network_on_lab_cycle_or_overflow) ... ok
+test_cycle_stops_on_fault (test_lab.LabTests.test_cycle_stops_on_fault) ... ok
+test_full_cycle (test_lab.LabTests.test_full_cycle) ... ok
+test_live_restore_partial_reset_mock (test_lab.LabTests.test_live_restore_partial_reset_mock) ... ok
+test_live_restore_refuses_unexpected_memory (test_lab.LabTests.test_live_restore_refuses_unexpected_memory) ... ok
+test_live_restore_requires_service_and_no_printing (test_lab.LabTests.test_live_restore_requires_service_and_no_printing) ... ok
+test_overflow_confirms_synthetic_error (test_lab.LabTests.test_overflow_confirms_synthetic_error) ... ok
+test_overflow_is_sim_only (test_lab.LabTests.test_overflow_is_sim_only) ... ok
+test_overflow_wrong_model_or_normal_sim (test_lab.LabTests.test_overflow_wrong_model_or_normal_sim) ... ok
+test_recomputed_checksum_does_not_allow_invalid_value_or_duplicates (test_lab.LabTests.test_recomputed_checksum_does_not_allow_invalid_value_or_duplicates) ... ok
+test_restore_exact_after_reset (test_lab.LabTests.test_restore_exact_after_reset) ... ok
+test_restore_fault_stops_and_keeps_backup (test_lab.LabTests.test_restore_fault_stops_and_keeps_backup) ... ok
+test_restore_incomplete_or_extra_address (test_lab.LabTests.test_restore_incomplete_or_extra_address) ... ok
+test_restore_other_firmware_or_profile (test_lab.LabTests.test_restore_other_firmware_or_profile) ... ok
+test_restore_other_serial (test_lab.LabTests.test_restore_other_serial) ... ok
+test_restore_requires_serial_and_fresh_plan (test_lab.LabTests.test_restore_requires_serial_and_fresh_plan) ... ok
+test_restore_simulated_backup_rejected_on_live (test_lab.LabTests.test_restore_simulated_backup_rejected_on_live) ... ok
+test_restore_tampered_plan (test_lab.LabTests.test_restore_tampered_plan) ... ok
+test_decoded_frames (test_lab.StatusTests.test_decoded_frames) ... ok
+test_error (test_lab.StatusTests.test_error) ... ok
+test_invalid_length_and_fields (test_lab.StatusTests.test_invalid_length_and_fields) ... ok
 
 ----------------------------------------------------------------------
-Ran 35 tests in 0.423s
+Ran 64 tests in 0.687s
 
 OK
+
+=== Pełny cykl laboratoryjny (symulator L3160) ===
+{
+  "simulated": true,
+  "backup_id": "ddfb2b570b1e418cac4cff0c1a48fb95",
+  "restored_exactly": true,
+  "stages": [
+    {
+      "stage": "backup",
+      "state": "idle",
+      "error_code": null,
+      "synthetic_counter_pct": 30.0,
+      "operation_id": null
+    },
+    {
+      "stage": "reset",
+      "state": "idle",
+      "error_code": null,
+      "synthetic_counter_pct": 0.0,
+      "operation_id": "9b21f882264a41269345e437ad17bc1c"
+    },
+    {
+      "stage": "overflow",
+      "state": "error",
+      "error_code": "10",
+      "synthetic_counter_pct": 100.0,
+      "operation_id": "9e58deeea3ed45399af8df7ffcd2e6d4"
+    },
+    {
+      "stage": "reset_after_overflow",
+      "state": "idle",
+      "error_code": null,
+      "synthetic_counter_pct": 0.0,
+      "operation_id": "51423c5efe204a3699eba2106464b032"
+    },
+    {
+      "stage": "restore",
+      "state": "idle",
+      "error_code": null,
+      "synthetic_counter_pct": 30.0,
+      "operation_id": "4e360d5d92a3487ca633a35c53643216"
+    }
+  ]
+}

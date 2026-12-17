@@ -1,17 +1,17 @@
-# Printer Service Core — v0.1.0
+# Printer Service Core — v0.2.0
 
-Pierwszy prototyp silnika serwisowego Epson. Nie wymaga serwera WIC, nie modyfikuje WIC i nie wykorzystuje jego kodu ani danych. Wersja źródłowa Python 3.11+ (testowana offline na Python 3.12). Projekt zawiera oryginalną bazę i transport D4 ReInkPy na licencji AGPL-3.0-or-later; patrz LICENSE i UPSTREAM.md. Jest to wersja developerska, a nie gotowy produkt zamknięty lub certyfikowane narzędzie serwisowe.
+Prototyp silnika serwisowego Epson z trybem laboratoryjnym. Nie wymaga serwera WIC, nie modyfikuje WIC i nie wykorzystuje jego kodu ani danych. Wersja źródłowa Python 3.11+ (testowana offline na Python 3.12). Projekt zawiera oryginalną bazę i transport D4 ReInkPy na licencji AGPL-3.0-or-later; patrz LICENSE i UPSTREAM.md. Jest to wersja developerska, a nie gotowy produkt zamknięty lub certyfikowane narzędzie serwisowe.
 
 ## Bezpieczeństwo i ograniczenia
 
-- **Domyślnie działa symulator.** Wszystkie testy są offline; żadnej fizycznej drukarki nie testowano.
+- **Domyślnie działa symulator.** W wersji 0.1.0 potwierdzono odczyty SNMP, EEPROM i ST2 na L3160; zapis i przywracanie na sprzęcie nie zostały potwierdzone. Automatyczne testy wersji 0.2.0 są offline.
 - Reset dotyczy wyłącznie licznika. Fizyczny absorber musi zostać wymieniony lub odpowiednio obsłużony przed zapisem.
 - Nie wykonuj zapisów na urządzeniu, do którego nie masz uprawnień.
 - Bez `--apply`, jawnego potwierdzenia obsługi absorbera i zgodnego numeru seryjnego nie ma zapisów EEPROM.
 - Model musi odpowiadać wykrytemu modelowi, profil musi być jednoznaczny. Brak danych, odczytu, kluczy lub potwierdzenia = odmowa.
 - Dla rodziny L3250 / ET-2812 i powiązanych modeli zapis na żywym sprzęcie jest **zablokowany**, ponieważ istnieją wersje firmware wymagające dodatkowej procedury zakończenia resetu, której ReInkPy z tego archiwum nie zawiera. Symulator może testować same mapy liczników. Nie zdejmuj zabezpieczenia bez weryfikacji procedury i konkretnego firmware.
 - Po potwierdzeniu każdego zapisu silnik wykonuje odczyt zwrotny. Wynik `memory_verified` oznacza wyłącznie zgodność pamięci. Po restarcie sprawdź stan drukarki. Nie oznacza to potwierdzonego odblokowania.
-- Zapis w EEPROM nie jest transakcją atomową. Dziennik JSONL zachowuje wartości przed zapisem i rejestruje zamiary. Po błędzie silnik przerywa; nie ponawia zapisów ani nie przywraca pamięci w ciemno. Odzyskiwanie z kopii wymaga odrębnej, zweryfikowanej procedury serwisowej — nie jest automatycznie zaimplementowane.
+- Zapis w EEPROM nie jest transakcją atomową. Dziennik JSONL zachowuje wartości przed zapisem i rejestruje zamiary. Po błędzie silnik przerywa; nie ponawia zapisów ani nie przywraca pamięci w ciemno. Odzyskiwanie z kopii jest odrębną, jawną operacją; nie uruchamia się automatycznie po błędzie. Przywracanie na sprzęcie jest eksperymentalne i ograniczone do L3160.
 - Nie modyfikuj sterowników drukarki na potrzeby testu bez świadomości skutków. USB wykorzystuje dołączony transport D4 ReInkPy przez PyUSB/libusb, **nie** natywny Windows USBPRINT. SNMP działa na jawnie wskazanym lokalnym IPv4 i może być wyłączone w firmware. SNMPv1 nie szyfruje komunikacji: używaj wyłącznie zaufanej sieci lokalnej.
 - Numer seryjny i stan pamięci w lokalnych dziennikach są danymi urządzenia; chroń katalog przed dostępem osób nieuprawnionych. Wersja nie udostępnia tych danych zdalnie.
 
@@ -34,6 +34,48 @@ Symulowany błąd transportu:
     python -m printer_core reset --model L3150 --apply --absorber-serviced --confirm-serial SIMULATED-0001 --fault disconnect
 
 Dzienniki powstają w `journals/` lub w katalogu podanym przez `--journal-dir`.
+
+### Tryb laboratoryjny (od v0.2.0)
+
+**Pełny cykl jest wyłącznie symulowany**; klient odrzuca `--transport snmp` i `--transport usb` dla `lab-cycle` oraz `simulate-overflow`, zanim otworzy połączenie. Nie jest to procedura ustawiania rzeczywistej blokady drukarki.
+
+Uruchom w katalogu repozytorium (PowerShell: zamień `python` na `py -3`):
+
+    python -m printer_core lab-cycle --transport sim --model L3160 --backup-file backups/lab-sim.backup.json --apply --confirm-serial SIMULATED-0001
+
+W jednym procesie powstaje kopia, następuje reset, syntetyczny błąd przepełnienia, drugi reset i przywrócenie dokładnie wszystkich bajtów kopii. Oczekiwane wartości **syntetycznego** licznika: 30, 0, 100, 0, 30%. Oczekiwane stany: idle, idle, error, idle, idle. To sztuczne jednostki i zachowanie symulatora, nie zmierzona wartość progowa firmware. Symulator jest ulotny, więc osobne uruchomienia nie zachowują poprzedniego stanu. Brak `--apply` oznacza podgląd bez tworzenia kopii i zapisu EEPROM.
+
+Można również podejrzeć sam plan sztucznego przepełnienia:
+
+    python -m printer_core simulate-overflow --transport sim --model L3160
+
+Dane diagnostyczne ST2 można odczytać jako HEX (domyślnie) lub JSON. Przykład bez sprzętu:
+
+    python -m printer_core status --transport sim --model L3160 --decoded
+
+Dekoder sprawdza długość ST2, rozpoznaje status, kod błędu i numer seryjny ASCII, zachowuje także nieznane pola jako HEX. Nie interpretuje wszystkich liczników ani nie zmienia formatu numeru seryjnego używanego do potwierdzeń zapisów.
+
+### Kopia i odzyskiwanie L3160
+
+1. **Kopia jest bezpiecznym odczytem** wszystkich komórek mapy resetu i ewentualnego etapu końcowego — nie jest pełnym zrzutem EEPROM:
+
+       python -m printer_core backup --transport snmp --ip 192.168.1.50 --model L3160 --backup-file backups/l3160-before.backup.json
+
+2. Odczytaj status:
+
+       python -m printer_core status --transport snmp --ip 192.168.1.50 --model L3160 --decoded
+
+3. Podgląd przywrócenia (bez zapisu):
+
+       python -m printer_core restore --transport snmp --ip 192.168.1.50 --model L3160 --backup-file backups/l3160-before.backup.json
+
+Kopia zapisywana jest w nowym pliku (istniejący plik nigdy nie jest nadpisywany). Zawiera numer seryjny, model, znany firmware, identyfikator profilu, wartości, identyfikator kopii, datę, rodzaj transportu (symulator/sprzęt) i SHA-256. Suma kontrolna wykrywa przypadkowe uszkodzenia, nie jest podpisem bezpieczeństwa ani dowodem autentyczności pliku. Zachowaj oryginalną kopię i chroń ją przed zmianami.
+
+Przywrócenie na fizycznym L3160 wymaga wszystkich flag: `--apply --absorber-serviced --no-printing-since-backup --confirm-serial` (wartość dokładnie jak z `identify`). Weryfikuje tożsamość, profil, komplet adresów, stan kopii i stan pamięci. Zapis jest dozwolony tylko gdy każdy bieżący bajt jest identyczny z kopią lub przewidzianą wartością resetu. Jeśli od kopii drukowano, czyszczono głowicę, wystąpiło inne zdarzenie wpływające na stan absorbera albo nie masz pewności co do stanu, nie potwierdzaj tych warunków. Nie wolno używać przywracania do sztucznego zaniżania liczników. Dla fizycznego sprzętu bez serwisu absorbera na tym etapie wykonuj tylko odczyt.
+
+W razie błędu zachowywane są kopia i dziennik; nie ma ponawiania operacji w ciemno. Po restarcie firmware może zmienić dodatkowe adresy i flagi, których nie zawiera mapa — przywrócenie tych dziesięciu bajtów nie gwarantuje odzyskania całego stanu drukarki. Fizycznego przepełnienia, zapisu, restartu ani odblokowania w L3160 nie weryfikowano w tej wersji.
+
+Wszystkie realne kopie i dzienniki trzymaj w ignorowanym katalogu `backups/` i `journals/`, nie commituj danych urządzeń do GitHub. Nową kopię zapisuj pod inną nazwą.
 
 ### Pierwszy test na fizycznej drukarce — wyłącznie odczyt
 
@@ -66,6 +108,8 @@ Dopiero po potwierdzeniu rozpoznania urządzenia, odczytu profilu, prawidłowej 
       journal.py      — trwały dziennik JSONL
       snmp.py         — transport SNMPv1 GET (biblioteka standardowa)
       transports.py   — symulator oraz adapter USB/D4
+      lab.py          — kopie, przywracanie, scenariusz laboratoryjny
+      status.py       — dekoder ST2
       cli.py          — cienki interfejs, bez logiki serwisowej
     reinkpy/          — niezmienione moduły upstream i baza Epson
     tests/            — testy offline protokołu, silnika i awarii
@@ -95,3 +139,5 @@ Docelowy płatny system wymaga dodatkowego oddzielenia generatora komend od klie
 ## Testy
 
 `tests/test_core.py` sprawdza m.in. porównanie ramek z opublikowaną dokumentacją EPSON-CTRL, symulowane zapisy dla sześciu modeli, ochronę przed wyborem innego modelu, brak zapisu bez potwierdzenia, błąd odczytu, ignorowany zapis, awarię łącza, walidację odpowiedzi SNMP, blokadę niezweryfikowanej procedury końcowej i test rozszerzalności profilu.
+
+`tests/test_lab.py` sprawdza pełny cykl L3160, brak połączenia ze sprzętem w trybie syntetycznym, integralność kopii, odrzucanie niezgodnych tożsamości i profili, przerwany zapis, blokady przywracania i dekoder ST2.

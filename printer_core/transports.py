@@ -2,14 +2,25 @@
 """Simulated EEPROM and adapter for the supplied ReInkPy D4 transport."""
 from .models import PrinterIdentity, ServiceError
 from .protocol import command, parse_identity
-from .profiles import TomlProfiles
+from .profiles import TomlProfiles, normalize
+from .status import HEADER
+
+# Arbitrary synthetic units for simulator tests, not a hardware overflow threshold.
+LAB_COUNTER_ADDRESSES = (48, 49)
+LAB_FULL_VALUE = 10000
 
 class Simulator:
     simulated=True
-    def __init__(self, model, profiles=None, fault=None, seed=37):
+    def __init__(self, model, profiles=None, fault=None, seed=37, *, lab_mode=False):
         self.identity=PrinterIdentity(model,"SIMULATED-0001",firmware="SIM")
         self.profile=(profiles or TomlProfiles()).get(self.identity)
         self.memory={a:seed for a,_ in (*self.profile.reset_values,*self.profile.completion_masks)}
+        self.lab_mode = lab_mode
+        if lab_mode:
+            if normalize(model) != "L3160" or not set(LAB_COUNTER_ADDRESSES).issubset(self.memory):
+                raise ServiceError("Symulator laboratoryjny obsługuje L3160.")
+            self.memory.update(dict(self.profile.reset_values))
+            self.memory.update(dict(zip(LAB_COUNTER_ADDRESSES, (3000).to_bytes(2, "little"))))
         self.fault=fault
         self.read_count=0;self.write_count=0
 
@@ -18,7 +29,15 @@ class Simulator:
 
     def exchange(self, frame):
         if frame[:2]==b"st":
-            return b"@BDC ST2 SIMULATOR"
+            overflow = self.lab_mode and int.from_bytes(
+                bytes(self.memory[a] for a in LAB_COUNTER_ADDRESSES), "little") >= LAB_FULL_VALUE
+            payload = bytes((1, 1, 0 if overflow else 4))
+            if overflow:
+                # A manufactured error for exercising the parser and workflow only.
+                payload += bytes((2, 1, 0x10))
+            serial = self.identity.serial.encode("ascii")
+            payload += bytes((0x40, len(serial))) + serial
+            return HEADER + len(payload).to_bytes(2, "little") + payload
         if frame[:2]!=b"||" or len(frame)<9 or int.from_bytes(frame[2:4],"little")!=len(frame)-4:
             raise ServiceError("Błędna ramka symulatora.")
         p=frame[4:]; op=p[2]

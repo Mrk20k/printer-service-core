@@ -73,7 +73,15 @@ class ResetEngine:
         for a, old, _ in plan.changes:
             if self._read(prof, a) != old:
                 raise ServiceError("Pamięć zmieniła się od przygotowania planu; ponów odczyt.")
+        return self._commit(plan, prof, kind="reset")
+
+    def _commit(self, plan, prof, *, kind, backup_id=None):
+        """Internal common writer. Only call after operation-specific validation."""
+        ident = plan.identity
+        if prof.fingerprint != plan.profile_fingerprint or self.transport.simulated != plan.simulated:
+            raise ServiceError("Profil lub transport zmienił się przed zapisem.")
         record = {"event":"prepared", "time":now(), "identity":asdict(ident),
+                  "kind":kind, "backup_id":backup_id,
                   "profile":plan.profile_fingerprint, "simulated":plan.simulated,
                   "changes":[{"address":a,"before":old,"after":v} for a,old,v in plan.changes]}
         # Persist the backup BEFORE the first write. Failure here means no writes.
