@@ -10,3 +10,7 @@
 W razie komercjalizacji sprawdzić warunki wszystkich licencji, w tym obowiązki dotyczące kodu źródłowego i bazy. Nie ma tu kluczy dostępu do WIC ani mechanizmów jego licencjonowania.
 
 - Dekoder ST2 (v0.2.0) opracowano na podstawie publicznego opisu identyfikatorów pól ST2 w epson_print_conf i protokołu stanu ESC/P2 (https://gimp-print.sourceforge.io/reference-html/x952.html). Symulowany licznik i błąd są własną syntetyczną fiksturą testową, nie przepisem na przepełnienie rzeczywistej drukarki.
+
+- Wersja 0.3.0 dodaje własną warstwę licencyjną. FastAPI i Uvicorn są zależnościami opcjonalnymi serwera, instalowanymi oddzielnie. Klient HTTP(S) używa standardowej biblioteki Python. Kod i baza upstream pozostają bez zmian.
+
+- Wersja 0.4.0 zmienia własne rozliczenia kredytów i dodaje protokół potwierdzenia po restarcie oraz referencję zamówienia; bez zmian w kodzie i bazie upstream.

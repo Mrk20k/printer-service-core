@@ -1,3 +1,5 @@
+/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
 test_ambiguous_profile (test_core.CoreTests.test_ambiguous_profile) ... ok
 test_cli_defaults_to_read_only (test_core.CoreTests.test_cli_defaults_to_read_only) ... ok
 test_completion_extension_preserves_bits (test_core.CoreTests.test_completion_extension_preserves_bits) ... ok
@@ -62,52 +64,60 @@ test_restore_tampered_plan (test_lab.LabTests.test_restore_tampered_plan) ... ok
 test_decoded_frames (test_lab.StatusTests.test_decoded_frames) ... ok
 test_error (test_lab.StatusTests.test_error) ... ok
 test_invalid_length_and_fields (test_lab.StatusTests.test_invalid_length_and_fields) ... ok
+test_routes (test_license.HttpTests.test_routes) ... INFO   httpx            HTTP Request: GET http://testserver/health "HTTP/1.1 200 OK"
+INFO   httpx            HTTP Request: GET http://testserver/v2/balance "HTTP/1.1 401 Unauthorized"
+INFO   httpx            HTTP Request: GET http://testserver/v2/balance "HTTP/1.1 200 OK"
+INFO   httpx            HTTP Request: POST http://testserver/v2/prepare "HTTP/1.1 200 OK"
+INFO   httpx            HTTP Request: POST http://testserver/v2/authorize "HTTP/1.1 200 OK"
+INFO   httpx            HTTP Request: POST http://testserver/v2/authorize "HTTP/1.1 200 OK"
+INFO   httpx            HTTP Request: GET http://testserver/v2/balance "HTTP/1.1 200 OK"
+INFO   httpx            HTTP Request: POST http://testserver/v2/prepare "HTTP/1.1 413 Request Entity Too Large"
+INFO   httpx            HTTP Request: POST http://testserver/v2/prepare "HTTP/1.1 400 Bad Request"
+INFO   httpx            HTTP Request: GET http://testserver/v2/balance "HTTP/1.1 403 Forbidden"
+ok
+test_authorize_no_change_no_debit (test_license.LicenseTests.test_authorize_no_change_no_debit) ... ok
+test_authorize_one_reservation_idempotent (test_license.LicenseTests.test_authorize_one_reservation_idempotent) ... ok
+test_bad_frame_never_sent (test_license.LicenseTests.test_bad_frame_never_sent) ... ok
+test_bad_key (test_license.LicenseTests.test_bad_key) ... ok
+test_bad_observed_or_serial (test_license.LicenseTests.test_bad_observed_or_serial) ... ok
+test_client_preview_and_reset (test_license.LicenseTests.test_client_preview_and_reset) ... ok
+test_client_wrong_serial_does_not_debit (test_license.LicenseTests.test_client_wrong_serial_does_not_debit) ... ok
+test_cross_license (test_license.LicenseTests.test_cross_license) ... ok
+test_expired_issued_not_refunded_or_reissued (test_license.LicenseTests.test_expired_issued_not_refunded_or_reissued) ... ok
+test_expired_prepared_does_not_debit (test_license.LicenseTests.test_expired_prepared_does_not_debit) ... ok
+test_http_client_requires_tls_for_live_and_local_opt_in (test_license.LicenseTests.test_http_client_requires_tls_for_live_and_local_opt_in) ... ok
+test_idempotent_conflict_if_reading_changed (test_license.LicenseTests.test_idempotent_conflict_if_reading_changed) ... ok
+test_issue_hash_only_and_balance (test_license.LicenseTests.test_issue_hash_only_and_balance) ... ok
+test_live_disabled (test_license.LicenseTests.test_live_disabled) ... ok
+test_live_end_to_end_mock_without_physical_hardware (test_license.LicenseTests.test_live_end_to_end_mock_without_physical_hardware) ... ok
+test_live_only_verified_model_and_physical_confirmation (test_license.LicenseTests.test_live_only_verified_model_and_physical_confirmation) ... ok
+test_network_retry_authorize_once (test_license.LicenseTests.test_network_retry_authorize_once) ... ok
+test_parallel_last_credit (test_license.LicenseTests.test_parallel_last_credit) ... ok
+test_parallel_same_operation (test_license.LicenseTests.test_parallel_same_operation) ... ok
+test_prepare_idempotent_and_bound (test_license.LicenseTests.test_prepare_idempotent_and_bound) ... ok
+test_prepare_no_debit_no_write_frames (test_license.LicenseTests.test_prepare_no_debit_no_write_frames) ... ok
+test_report_after_revocation (test_license.LicenseTests.test_report_after_revocation) ... ok
+test_report_idempotent_and_no_reissue (test_license.LicenseTests.test_report_idempotent_and_no_reissue) ... ok
+test_revoke_and_topup (test_license.LicenseTests.test_revoke_and_topup) ... ok
+test_sandbox_fault_releases_credit (test_license.LicenseTests.test_sandbox_fault_releases_credit) ... ok
+test_sandbox_key_cannot_authorize_live (test_license.LicenseTests.test_sandbox_key_cannot_authorize_live) ... ok
+test_real_https_server_and_client (test_license_tls.TLSLoopbackTest.test_real_https_server_and_client) ... ok
+test_admin_release_once_and_retry (test_settlement.SettlementTests.test_admin_release_once_and_retry) ... ok
+test_concurrent_finalize_and_release_do_not_double_account (test_settlement.SettlementTests.test_concurrent_finalize_and_release_do_not_double_account) ... ok
+test_correct_readbacks_but_error_status_not_spent (test_settlement.SettlementTests.test_correct_readbacks_but_error_status_not_spent) ... ok
+test_expired_verification_requires_new_session (test_settlement.SettlementTests.test_expired_verification_requires_new_session) ... ok
+test_failed_live_holds_not_spent_and_cannot_reissue (test_settlement.SettlementTests.test_failed_live_holds_not_spent_and_cannot_reissue) ... ok
+test_lost_report_reconciled_without_new_credit (test_settlement.SettlementTests.test_lost_report_reconciled_without_new_credit) ... ok
+test_mismatch_and_wrong_st2_serial_not_spent (test_settlement.SettlementTests.test_mismatch_and_wrong_st2_serial_not_spent) ... ok
+test_no_change_is_free (test_settlement.SettlementTests.test_no_change_is_free) ... ok
+test_order_ref_unique_and_key_not_recoverable (test_settlement.SettlementTests.test_order_ref_unique_and_key_not_recoverable) ... ok
+test_parallel_different_printers_last_credit (test_settlement.SettlementTests.test_parallel_different_printers_last_credit) ... ok
+test_report_not_attempted_does_not_spend (test_settlement.SettlementTests.test_report_not_attempted_does_not_spend) ... ok
+test_reserve_then_post_restart_settle (test_settlement.SettlementTests.test_reserve_then_post_restart_settle) ... ok
+test_unreported_release_waits_for_expiry (test_settlement.SettlementTests.test_unreported_release_waits_for_expiry) ... ok
+test_v1_migration_preserves_already_debited_balance (test_settlement.SettlementTests.test_v1_migration_preserves_already_debited_balance) ... ok
 
 ----------------------------------------------------------------------
-Ran 64 tests in 0.687s
+Ran 106 tests in 2.050s
 
 OK
-
-=== Pełny cykl laboratoryjny (symulator L3160) ===
-{
-  "simulated": true,
-  "backup_id": "ddfb2b570b1e418cac4cff0c1a48fb95",
-  "restored_exactly": true,
-  "stages": [
-    {
-      "stage": "backup",
-      "state": "idle",
-      "error_code": null,
-      "synthetic_counter_pct": 30.0,
-      "operation_id": null
-    },
-    {
-      "stage": "reset",
-      "state": "idle",
-      "error_code": null,
-      "synthetic_counter_pct": 0.0,
-      "operation_id": "9b21f882264a41269345e437ad17bc1c"
-    },
-    {
-      "stage": "overflow",
-      "state": "error",
-      "error_code": "10",
-      "synthetic_counter_pct": 100.0,
-      "operation_id": "9e58deeea3ed45399af8df7ffcd2e6d4"
-    },
-    {
-      "stage": "reset_after_overflow",
-      "state": "idle",
-      "error_code": null,
-      "synthetic_counter_pct": 0.0,
-      "operation_id": "51423c5efe204a3699eba2106464b032"
-    },
-    {
-      "stage": "restore",
-      "state": "idle",
-      "error_code": null,
-      "synthetic_counter_pct": 30.0,
-      "operation_id": "4e360d5d92a3487ca633a35c53643216"
-    }
-  ]
-}

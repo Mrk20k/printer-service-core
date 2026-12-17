@@ -12,3 +12,11 @@ dist/
 *.backup.json
 *.jsonl
 .env
+
+# License server runtime data and TLS credentials
+/license-state/
+/tls/
+*.sqlite3
+*.sqlite3-*
+*.key
+server.crt
