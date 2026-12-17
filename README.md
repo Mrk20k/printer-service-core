@@ -1,4 +1,4 @@
-# Printer Service Core — v0.4.0
+# Printer Service Core — v0.5.0
 
 Prototyp silnika serwisowego Epson z trybem laboratoryjnym. Nie wymaga serwera WIC, nie modyfikuje WIC i nie wykorzystuje jego kodu ani danych. Wersja źródłowa Python 3.11+ (testowana offline na Python 3.12). Projekt zawiera oryginalną bazę i transport D4 ReInkPy na licencji AGPL-3.0-or-later; patrz LICENSE i UPSTREAM.md. Jest to wersja developerska, a nie gotowy produkt zamknięty lub certyfikowane narzędzie serwisowe.
 
@@ -8,9 +8,24 @@ Osobny serwer Linux: FastAPI/Uvicorn, SQLite, klucze i kredyty; klient pobiera r
 
 Sprzedaż kodów poza systemem (np. Allegro) z unikatowym identyfikatorem zamówienia. Kredyty LIVE są rezerwowane przy wydaniu komend i rozliczane po ponownym odczycie po restarcie; niepowodzenia po wydaniu komend wymagają weryfikacji i ewentualnego zwolnienia rezerwacji. Jest to MVP dla zaufanej sieci lokalnej, nie publiczny serwer płatności. Przepływ live jest wyłączony domyślnie; nie zmieniono dotychczasowego trybu developerskiego i jego zabezpieczeń.
 
+## Aplikacja okienkowa (od v0.5.0)
+
+Windows / Linux, standardowy Tkinter, klient istniejącego API v2. Nie trzeba zmieniać działającego serwera v0.4.0. Uruchom w katalogu repozytorium:
+
+    python -m printer_license.gui --server http://127.0.0.1:8080
+
+Podmień adres na adres serwera w Twojej sieci. Na Windows możesz użyć `py -3` zamiast `python`. Na Linuxie może być potrzebny pakiet systemowy Tkinter (na Ubuntu `python3-tk`).
+
+1. Wklej klucz sandbox, pozostaw **Symulator (test)** i zaznacz jawne zezwolenie na HTTP tylko w zaufanej sieci lokalnej. 
+2. Sprawdź saldo, odczytaj plan (bez zapisu), a następnie potwierdź test resetu. Każdy nowy test zaczyna się od sztucznego stanu symulatora. Nie łączy się z fizyczną drukarką. Udany test zużywa jeden kredyt sandbox.
+3. Dla fizycznej L3160 wybierz Wi-Fi (SNMP), wpisz lokalny IP drukarki, adres HTTPS zaufanego serwera (opcjonalnie plik CA) oraz klucz LIVE. Serwer musi pozwalać na live. Przed zapisem fizycznie wymień absorber; aplikacja wymaga zaznaczenia potwierdzenia wymiany oraz osobnej zgody w oknie ostrzeżenia.
+4. Po zapisie na sprzęcie i odczycie zwrotnym restartuj drukarkę i użyj **Potwierdź restart**. Kredyt LIVE pozostaje zarezerwowany do pomyślnej weryfikacji. Jeśli zapis lub raport nie powiedzie się, sprawdź stan wg ID operacji (dziennik jest w `journals/`); nie ponawiaj zapisu w ciemno. Rezerwację w niejednoznacznym przypadku rozpatruje administrator.
+
+Klucz nie jest zapisywany przez GUI. To wersja developerska uruchamiana z Pythona; nie zawiera instalatora ani automatycznego wykrywania drukarek. USB nie jest jeszcze dostępne w GUI. Testy logiki działają bez wyświetlacza; faktyczne okno i fizyczne operacje z GUI wymagają osobnego testu.
+
 ## Bezpieczeństwo i ograniczenia
 
-- **Domyślnie działa symulator.** W wersji 0.1.0 potwierdzono odczyty SNMP, EEPROM i ST2 na L3160; zapis i przywracanie na sprzęcie nie zostały potwierdzone. Automatyczne testy wersji 0.2.0 są offline.
+- **Domyślnie działa symulator.** Na L3160 potwierdzono odczyt SNMP, zapis EEPROM i jego trwałość po restarcie w trybie developerskim. Nie potwierdzono odblokowania wcześniej zablokowanej drukarki ani pełnego przepływu licencjonowanego na fizycznym sprzęcie. Testy automatyczne korzystają z symulacji i lokalnych fixture.
 - Reset dotyczy wyłącznie licznika. Fizyczny absorber musi zostać wymieniony lub odpowiednio obsłużony przed zapisem.
 - Nie wykonuj zapisów na urządzeniu, do którego nie masz uprawnień.
 - Bez `--apply`, jawnego potwierdzenia obsługi absorbera i zgodnego numeru seryjnego nie ma zapisów EEPROM.
@@ -19,7 +34,7 @@ Sprzedaż kodów poza systemem (np. Allegro) z unikatowym identyfikatorem zamów
 - Po potwierdzeniu każdego zapisu silnik wykonuje odczyt zwrotny. Wynik `memory_verified` oznacza wyłącznie zgodność pamięci. Po restarcie sprawdź stan drukarki. Nie oznacza to potwierdzonego odblokowania.
 - Zapis w EEPROM nie jest transakcją atomową. Dziennik JSONL zachowuje wartości przed zapisem i rejestruje zamiary. Po błędzie silnik przerywa; nie ponawia zapisów ani nie przywraca pamięci w ciemno. Odzyskiwanie z kopii jest odrębną, jawną operacją; nie uruchamia się automatycznie po błędzie. Przywracanie na sprzęcie jest eksperymentalne i ograniczone do L3160.
 - Nie modyfikuj sterowników drukarki na potrzeby testu bez świadomości skutków. USB wykorzystuje dołączony transport D4 ReInkPy przez PyUSB/libusb, **nie** natywny Windows USBPRINT. SNMP działa na jawnie wskazanym lokalnym IPv4 i może być wyłączone w firmware. SNMPv1 nie szyfruje komunikacji: używaj wyłącznie zaufanej sieci lokalnej.
-- Numer seryjny i stan pamięci w lokalnych dziennikach są danymi urządzenia; chroń katalog przed dostępem osób nieuprawnionych. Wersja nie udostępnia tych danych zdalnie.
+- Numer seryjny i stan pamięci w lokalnych dziennikach są danymi urządzenia; chroń katalog przed dostępem osób nieuprawnionych. Klient licencyjny przesyła do serwera tożsamość urządzenia i dane niezbędne do autoryzacji oraz weryfikacji; LIVE wymaga HTTPS.
 
 ## Uruchomienie (Windows PowerShell lub CMD)
 

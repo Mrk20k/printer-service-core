@@ -35,6 +35,15 @@ test_request_id (test_core.SnmpTests.test_request_id) ... ok
 test_response (test_core.SnmpTests.test_response) ... ok
 test_snmp_error (test_core.SnmpTests.test_snmp_error) ... ok
 test_truncated (test_core.SnmpTests.test_truncated) ... ok
+test_cancel_or_missing_physical_confirmation_does_not_open_transport (test_desktop.DesktopTests.test_cancel_or_missing_physical_confirmation_does_not_open_transport) ... ok
+test_changed_identity_before_apply_aborts (test_desktop.DesktopTests.test_changed_identity_before_apply_aborts) ... ok
+test_changed_memory_before_apply_aborts (test_desktop.DesktopTests.test_changed_memory_before_apply_aborts) ... ok
+test_different_settings_invalidate_plan (test_desktop.DesktopTests.test_different_settings_invalidate_plan) ... ok
+test_failure_does_not_spend_sandbox_credit (test_desktop.DesktopTests.test_failure_does_not_spend_sandbox_credit) ... ok
+test_http_and_sandbox_key_cannot_open_real_device (test_desktop.DesktopTests.test_http_and_sandbox_key_cannot_open_real_device) ... ok
+test_live_holds_until_explicit_restart_readback (test_desktop.DesktopTests.test_live_holds_until_explicit_restart_readback) ... ok
+test_no_changes_no_credit (test_desktop.DesktopTests.test_no_changes_no_credit) ... ok
+test_preview_free_and_simulated_reset (test_desktop.DesktopTests.test_preview_free_and_simulated_reset) ... ok
 test_backup_detects_unstable_memory (test_lab.LabTests.test_backup_detects_unstable_memory) ... ok
 test_backup_fault_never_writes (test_lab.LabTests.test_backup_fault_never_writes) ... ok
 test_backup_no_serial (test_lab.LabTests.test_backup_no_serial) ... ok
@@ -118,6 +127,6 @@ test_unreported_release_waits_for_expiry (test_settlement.SettlementTests.test_u
 test_v1_migration_preserves_already_debited_balance (test_settlement.SettlementTests.test_v1_migration_preserves_already_debited_balance) ... ok
 
 ----------------------------------------------------------------------
-Ran 106 tests in 2.050s
+Ran 115 tests in 2.560s
 
 OK
