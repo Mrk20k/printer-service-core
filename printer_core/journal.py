@@ -21,6 +21,12 @@ class JsonlJournal:
         fd = os.open(path, flags, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             self._write(f, record)
+        if os.name == "posix":
+            fd = os.open(self.directory, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
 
     def append(self, operation_id, event):
         with self._path(operation_id).open("a", encoding="utf-8") as f:
