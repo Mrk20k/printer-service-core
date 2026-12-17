@@ -1,369 +1,515 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Desktop client for the v2 license API (Windows and Linux, Tk/ttk)."""
+"""Minimal Qt desktop client for the v2 licensing API."""
 from argparse import ArgumentParser
-import queue
-import threading
-import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from dataclasses import replace
+import os
+from pathlib import Path
+import sys
 
+from PySide6.QtCore import QObject, QLockFile, QRunnable, Qt, QThreadPool, Signal, Slot
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import (QApplication, QComboBox, QFrame, QHBoxLayout,
+                               QLabel, QLineEdit, QMessageBox, QPushButton,
+                               QVBoxLayout, QWidget)
+
+from printer_core.models import PrinterIdentity, ServiceError
 from .desktop import DesktopController, Settings
+from .discovery import Device, discover_usb, discover_wifi
+from .pending import Pending, PendingStore
 
 TITLE = "Printer Service"
-WARNING = ("Reset licznika NIE usuwa zużytego tuszu z drukarki.\n\n"
-           "Przed resetem fizycznie wymień absorber (pampers). Reset bez wymiany "
-           "może spowodować wyciek tuszu i uszkodzenie drukarki.\n\n"
-           "Czy absorber został faktycznie wymieniony i chcesz wykonać zapis?")
-BILLING = {"held": "Zarezerwowany", "settled": "Rozliczony", "released": "Zwolniony",
-           "none": "Bez opłaty", "unknown": "Niepotwierdzony"}
-BG, NAVY, INK, MUTED, ACCENT = "#edf2f6", "#18324b", "#182d40", "#526779", "#087a78"
+WARNING = ("Reset licznika nie usuwa zużytego tuszu z drukarki.\n\n"
+           "Przed resetem absorber (pampers) musi zostać fizycznie wymieniony. "
+           "Reset bez wymiany grozi wyciekiem tuszu lub uszkodzeniem drukarki.")
+STYLE = """
+QWidget { background: #ffffff; color: #172c3a; font-size: 15px; }
+QFrame#header { background: #a7deea; }
+QLabel#brand { background: transparent; font-size: 24px; font-weight: 650; color: #183949; }
+QLabel#label { font-weight: 600; }
+QLabel#balance { color: #153c50; font-size: 18px; font-weight: 650; }
+QLabel#status { color: #526575; font-size: 13px; }
+QLabel#status[error="true"] { color: #ab3527; }
+QLabel#footer { color: #71818c; font-size: 12px; }
+QLineEdit, QComboBox { border: 1px solid #c9d6dd; border-radius: 6px;
+                      background: #fff; padding: 8px 11px; min-height: 23px; }
+QLineEdit:focus, QComboBox:focus { border: 1px solid #168ba5; }
+QLineEdit:disabled, QComboBox:disabled { background: #f5f7f8; color: #8998a1; }
+QPushButton { background: #fff; border: 1px solid #c4d2da; border-radius: 6px;
+              padding: 9px 16px; font-weight: 600; }
+QPushButton:hover { background: #eef7fa; border-color: #75b1c0; }
+QPushButton:disabled { color: #8d99a2; background: #f1f3f5; border-color: #dde4e8; }
+QPushButton#primary { background: #176f87; color: white; border: none; padding: 12px 25px; }
+QPushButton#primary:hover { background: #105a6e; }
+QPushButton#primary:disabled { background: #e2e8eb; color: #8f9da5; }
+QPushButton#help { border: 1px solid #aebfc8; border-radius: 10px; padding: 0;
+                   color: #52717e; font-weight: 600; }
+"""
 
 
-class App:
-    def __init__(self, root, controller, server):
-        self.root, self.controller = root, controller
+class WorkerSignals(QObject):
+    done = Signal(object)
+    failed = Signal(str)
+
+
+class Worker(QRunnable):
+    def __init__(self, job, key):
+        super().__init__()
+        self.job, self.key = job, key
+        self.signals = WorkerSignals()
+
+    def run(self):
+        try:
+            self.signals.done.emit(self.job())
+        except Exception as exc:
+            detail = str(exc) or type(exc).__name__
+            self.signals.failed.emit(detail.replace(self.key, "[klucz ukryty]") if self.key else detail)
+
+
+class Window(QWidget):
+    def __init__(self, controller, pending_store, server, *, ca_file="", sandbox=False,
+                 insecure_sandbox=False, extra_ip="", support=""):
+        super().__init__()
+        self.controller, self.store = controller, pending_store
+        self.base = Settings(server, "", ca_file=ca_file, insecure_sandbox=insecure_sandbox)
+        self.sandbox = sandbox or insecure_sandbox
+        self.extra_ip = extra_ip
+        self.settings = None
+        self.license_id = None
+        self.remaining = None
         self.preview = None
+        self.pending = None
         self.busy = False
-        self.events = queue.Queue()
-        self.controls = []
-        self.root.title(TITLE)
-        self.root.geometry("840x760")
-        self.root.minsize(720, 690)
-        self.root.configure(bg=BG)
-        self.root.protocol("WM_DELETE_WINDOW", self.close)
-        self.server = tk.StringVar(value=server)
-        self.key = tk.StringVar()
-        self.transport = tk.StringVar(value="Symulator (test)")
-        self.ip = tk.StringVar()
-        self.ca = tk.StringVar()
-        self.http = tk.BooleanVar(value=False)
-        self.replaced = tk.BooleanVar(value=False)
-        self.op = tk.StringVar()
-        self.device = tk.StringVar(value="Nie odczytano drukarki.")
-        self.result = tk.StringVar(value="Wprowadź klucz i sprawdź saldo lub odczytaj plan.")
-        self.counts = {k: tk.StringVar(value="—") for k in
-                       ("credits_remaining", "reserved_credits", "spent_credits")}
-        self._style()
-        self._build()
-        for var in (self.server, self.key, self.transport, self.ip, self.ca, self.http):
-            var.trace_add("write", self.invalidate)
-        self.replaced.trace_add("write", lambda *_: self.sync())
-        self.op.trace_add("write", lambda *_: self.sync())
+        self.worker = None
+        self.completed = None
+        self.setWindowTitle(TITLE)
+        self.setMinimumSize(475, 500)
+        self.resize(550, 525)
+        self.setStyleSheet(STYLE)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        header = QFrame(objectName="header")
+        hl = QHBoxLayout(header)
+        hl.setContentsMargins(28, 17, 28, 17)
+        hl.addWidget(QLabel(TITLE, objectName="brand"))
+        layout.addWidget(header)
+
+        body = QVBoxLayout()
+        body.setContentsMargins(30, 26, 30, 19)
+        body.setSpacing(12)
+        layout.addLayout(body, 1)
+        key_label = QHBoxLayout()
+        key_label.setSpacing(7)
+        key_label.addWidget(QLabel("Podaj klucz produktu", objectName="label"))
+        help_button = QPushButton("?", objectName="help")
+        help_button.setFixedSize(21, 21)
+        help_button.setToolTip("Klucz produktu został wysłany na Twój adres e-mail po zakupie.")
+        help_button.setAccessibleName("Gdzie znaleźć klucz produktu?")
+        help_button.clicked.connect(lambda: QMessageBox.information(
+            self, TITLE, "Klucz produktu został wysłany na Twój adres e-mail po zakupie."))
+        key_label.addWidget(help_button)
+        key_label.addStretch()
+        body.addLayout(key_label)
+        key_row = QHBoxLayout()
+        self.key = QLineEdit()
+        self.key.setPlaceholderText("Wklej klucz produktu")
+        self.key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.key.setAccessibleName("Klucz produktu")
+        self.load_button = QPushButton("Wczytaj")
+        key_row.addWidget(self.key, 1)
+        key_row.addWidget(self.load_button)
+        body.addLayout(key_row)
+        self.balance = QLabel("Pozostałe użycia: —", objectName="balance")
+        body.addWidget(self.balance)
+        body.addSpacing(14)
+
+        body.addWidget(QLabel("Typ połączenia", objectName="label"))
+        self.mode = QComboBox()
+        self.mode.setAccessibleName("Typ połączenia")
+        self.mode.addItem("Wybierz połączenie", None)
+        body.addWidget(self.mode)
+        body.addSpacing(4)
+        body.addWidget(QLabel("Wyszukaj drukarkę", objectName="label"))
+        printers = QHBoxLayout()
+        self.printers = QComboBox()
+        self.printers.setAccessibleName("Drukarki")
+        self.printers.addItem("Wybierz drukarkę", None)
+        self.refresh = QPushButton("Odśwież")
+        printers.addWidget(self.printers, 1)
+        printers.addWidget(self.refresh)
+        body.addLayout(printers)
+
+        self.status = QLabel("", objectName="status")
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setWordWrap(True)
+        self.status.setMinimumHeight(36)
+        body.addWidget(self.status)
+        body.addStretch()
+        actions = QHBoxLayout()
+        actions.addStretch()
+        self.reset = QPushButton("Zresetuj", objectName="primary")
+        self.reset.setMinimumWidth(146)
+        actions.addWidget(self.reset)
+        body.addLayout(actions)
+        body.addSpacing(9)
+        footer = QLabel(
+            f"W razie problemów napisz: {support}" if support else
+            "W razie problemów skontaktuj się ze sprzedawcą na Allegro.", objectName="footer")
+        footer.setTextFormat(Qt.TextFormat.PlainText)
+        footer.setWordWrap(True)
+        body.addWidget(footer)
+
+        self.key.textChanged.connect(self.key_changed)
+        self.key.returnPressed.connect(self.load_key)
+        self.load_button.clicked.connect(self.load_key)
+        self.mode.currentIndexChanged.connect(self.mode_changed)
+        self.printers.currentIndexChanged.connect(self.printer_changed)
+        self.refresh.clicked.connect(self.scan)
+        self.reset.clicked.connect(self.reset_clicked)
         self.sync()
-        root.after(100, self.poll)
 
-    def _style(self):
-        s = ttk.Style(self.root)
-        s.theme_use("clam")
-        s.configure(".", font=("Segoe UI", 10), foreground=INK)
-        s.configure("TFrame", background=BG)
-        s.configure("Panel.TFrame", background="white")
-        s.configure("TLabel", background=BG)
-        s.configure("Panel.TLabel", background="white")
-        s.configure("Heading.TLabel", background="white", font=("Segoe UI", 12, "bold"))
-        s.configure("Count.TLabel", background="white", font=("Segoe UI", 23, "bold"),
-                    foreground=NAVY)
-        s.configure("TCheckbutton", background="white")
-        s.configure("TButton", padding=(10, 7))
-        s.configure("Primary.TButton", background=ACCENT, foreground="white",
-                    font=("Segoe UI", 10, "bold"))
-        s.map("Primary.TButton", background=[("disabled", "#a9b8bf"), ("active", "#066563")])
-        s.configure("Treeview", rowheight=23, background="white", fieldbackground="white")
-        s.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"))
+    def status_text(self, message="", *, error=False):
+        self.status.setText(message)
+        self.status.setProperty("error", error)
+        self.status.style().unpolish(self.status)
+        self.status.style().polish(self.status)
 
-    def _panel(self, parent, title):
-        p = ttk.Frame(parent, padding=(14, 10), style="Panel.TFrame")
-        p.pack(fill="x", pady=(0, 8))
-        ttk.Label(p, text=title, style="Heading.TLabel").pack(anchor="w", pady=(0, 7))
-        return p
+    def set_remaining(self, remaining):
+        self.remaining = remaining if type(remaining) is int and remaining >= 0 else None
+        self.balance.setText(f"Pozostałe użycia: {self.remaining if self.remaining is not None else '—'}")
 
-    def _entry(self, parent, row, label, var, *, show=None, label_col=0, col=1):
-        ttk.Label(parent, text=label, style="Panel.TLabel").grid(row=row, column=label_col, sticky="w", padx=(0, 8), pady=3)
-        e = ttk.Entry(parent, textvariable=var, show=show or "")
-        e.grid(row=row, column=col, sticky="ew", pady=3, padx=(0, 8))
-        self.controls.append(e)
-        return e
+    def selection(self):
+        return self.printers.currentData()
 
-    def _build(self):
-        head = tk.Frame(self.root, bg=NAVY, padx=22, pady=14)
-        head.pack(fill="x")
-        tk.Label(head, text=TITLE, bg=NAVY, fg="white", font=("Segoe UI", 20, "bold")).pack(anchor="w")
-        tk.Label(head, text="Epson L3160  •  Reset licznika zużytego tuszu",
-                 bg=NAVY, fg="#cbdce8", font=("Segoe UI", 10)).pack(anchor="w")
-        body = ttk.Frame(self.root, padding=(16, 10))
-        body.pack(fill="both", expand=True)
-        p = self._panel(body, "Połączenie")
-        f = ttk.Frame(p, style="Panel.TFrame")
-        f.pack(fill="x")
-        f.columnconfigure(1, weight=1)
-        f.columnconfigure(3, weight=1)
-        self._entry(f, 0, "Serwer", self.server)
-        self._entry(f, 0, "Klucz licencyjny", self.key, show="•", label_col=2, col=3)
-        ttk.Label(f, text="Tryb", style="Panel.TLabel").grid(row=1, column=0, sticky="w")
-        self.mode_box = ttk.Combobox(f, textvariable=self.transport, state="readonly",
-                                    values=("Symulator (test)", "Drukarka Wi-Fi (SNMP)"))
-        self.mode_box.grid(row=1, column=1, sticky="ew", padx=(0,8), pady=3)
-        self.ip_entry = self._entry(f, 1, "IP drukarki", self.ip, label_col=2, col=3)
-        self.http_check = ttk.Checkbutton(f, text="Zezwól na HTTP w LAN tylko dla sandbox", variable=self.http)
-        self.http_check.grid(row=2, column=0, columnspan=2, sticky="w", pady=3)
-        self.controls.append(self.http_check)
-        ttk.Label(f, text="Certyfikat CA", style="Panel.TLabel").grid(row=2, column=2, sticky="w")
-        cert = ttk.Frame(f, style="Panel.TFrame")
-        cert.grid(row=2, column=3, sticky="ew")
-        ca_entry = ttk.Entry(cert, textvariable=self.ca)
-        ca_entry.pack(side="left", fill="x", expand=True)
-        browse = ttk.Button(cert, text="…", width=3, command=self.choose_ca)
-        browse.pack(side="left")
-        self.controls.extend((ca_entry, browse))
-
-        balance = ttk.Frame(body)
-        balance.pack(fill="x", pady=(0,8))
-        for label, key in (("Dostępne", "credits_remaining"), ("Zarezerwowane", "reserved_credits"),
-                           ("Zużyte", "spent_credits")):
-            c = ttk.Frame(balance, padding=(14, 6), style="Panel.TFrame")
-            c.pack(side="left", fill="x", expand=True, padx=(0, 6))
-            ttk.Label(c, text=label, style="Panel.TLabel").pack(anchor="w")
-            ttk.Label(c, textvariable=self.counts[key], style="Count.TLabel").pack(anchor="w")
-        self.balance_button = ttk.Button(balance, text="Sprawdź saldo", command=self.balance)
-        self.balance_button.pack(side="right", padx=(4,0))
-
-        plan = self._panel(body, "Drukarka i podgląd zapisu")
-        ttk.Label(plan, textvariable=self.device, style="Panel.TLabel", wraplength=680).pack(anchor="w")
-        table = ttk.Frame(plan, style="Panel.TFrame")
-        table.pack(fill="x", pady=6)
-        self.tree = ttk.Treeview(table, columns=("addr", "before", "after"), show="headings", height=3)
-        for col, label in (("addr","Adres pamięci"), ("before","Przed"), ("after","Po resecie")):
-            self.tree.heading(col, text=label)
-            self.tree.column(col, anchor="center", width=125)
-        scroll = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll.set)
-        self.tree.pack(side="left", fill="x", expand=True)
-        scroll.pack(side="right", fill="y")
-        self.tree.tag_configure("changed", foreground=ACCENT)
-        self.notice = tk.Label(plan, text="Symulator: nie łączy się z fizyczną drukarką.",
-                               bg="#e8f4f3", fg="#175b59", anchor="w", justify="left",
-                               padx=10, pady=6, wraplength=660)
-        self.notice.pack(fill="x", pady=(2,4))
-        self.replace_check = ttk.Checkbutton(plan, text="Potwierdzam, że absorber został fizycznie wymieniony.",
-                                              variable=self.replaced)
-        self.replace_check.pack(anchor="w", pady=2)
-        actions = ttk.Frame(plan, style="Panel.TFrame")
-        actions.pack(fill="x")
-        self.preview_button = ttk.Button(actions, text="Odczytaj plan (bez zapisu)", command=self.read_plan)
-        self.preview_button.pack(side="left")
-        self.reset_button = ttk.Button(actions, text="Wykonaj reset", style="Primary.TButton", command=self.reset)
-        self.reset_button.pack(side="right")
-
-        p = self._panel(body, "Wynik i rozliczenie")
-        r = ttk.Frame(p, style="Panel.TFrame")
-        r.pack(fill="x")
-        r.columnconfigure(1, weight=1)
-        self.op_entry = self._entry(r, 0, "ID operacji", self.op)
-        self.lookup_button = ttk.Button(r, text="Sprawdź", command=self.lookup)
-        self.lookup_button.grid(row=0, column=2, padx=(0,6))
-        self.confirm_button = ttk.Button(r, text="Potwierdź restart", command=self.confirm)
-        self.confirm_button.grid(row=0, column=3)
-        ttk.Label(p, textvariable=self.result, style="Panel.TLabel", wraplength=690,
-                  justify="left").pack(anchor="w", pady=(5,0))
-        self.progress = ttk.Progressbar(body, mode="indeterminate")
-        self.progress.pack(fill="x")
-
-    def choose_ca(self):
-        name = filedialog.askopenfilename(parent=self.root, title="Wybierz zaufany certyfikat CA",
-                                          filetypes=[("Certyfikaty", "*.pem *.crt *.cer"), ("Wszystkie", "*")])
-        if name:
-            self.ca.set(name)
-
-    def settings(self):
-        return Settings(self.server.get().strip(), self.key.get().strip(),
-                        "sim" if self.transport.get().startswith("Symulator") else "snmp",
-                        self.ip.get().strip(), self.http.get(), self.ca.get().strip())
-
-    def clear_plan(self):
-        self.preview = None
-        self.replaced.set(False)
-        if hasattr(self, "tree"):
-            self.tree.delete(*self.tree.get_children())
-        self.device.set("Nie odczytano drukarki.")
-
-    def invalidate(self, *_):
-        self.clear_plan()
-        for v in self.counts.values():
-            v.set("—")
-        self.sync()
+    def selected_settings(self):
+        device = self.selection()
+        if not isinstance(device, Device) or not self.settings:
+            return None
+        return replace(self.settings, transport=device.transport, ip=device.ip, usb_index=device.usb_index)
 
     def sync(self):
-        real = self.transport.get().startswith("Drukarka")
-        for w in self.controls:
-            w.configure(state="disabled" if self.busy else "normal")
-        self.mode_box.configure(state="disabled" if self.busy else "readonly")
-        self.ip_entry.configure(state="normal" if real and not self.busy else "disabled")
-        self.http_check.configure(state="normal" if not real and not self.busy else "disabled")
-        self.replace_check.configure(state="normal" if real and self.preview and not self.busy else "disabled")
-        self.notice.configure(
-            text=("UWAGA: przed resetem fizycznie wymień absorber. Reset nie usuwa tuszu."
-                  if real else "Symulator: każdy nowy test zaczyna się od sztucznego stanu drukarki."),
-            bg="#fff1d2" if real else "#e8f4f3", fg="#854700" if real else "#175b59")
-        for w in (self.balance_button, self.preview_button):
-            w.configure(state="disabled" if self.busy else "normal")
-        ready = bool(self.preview and self.preview.changed_count and self.preview.credits_remaining
-                     and (not real or self.replaced.get()))
-        self.reset_button.configure(state="normal" if ready and not self.busy else "disabled")
-        self.reset_button.configure(text="Wykonaj reset" if real else "Wykonaj test resetu")
-        self.lookup_button.configure(state="normal" if self.op.get().strip() and not self.busy else "disabled")
-        self.confirm_button.configure(state="normal" if real and self.op.get().strip() and not self.busy else "disabled")
+        loaded = self.settings is not None
+        mode = self.mode.currentData()
+        device = self.selection()
+        self.key.setEnabled(not self.busy)
+        self.load_button.setEnabled(not self.busy and bool(self.key.text().strip()))
+        self.mode.setEnabled(loaded and not self.busy)
+        self.printers.setEnabled(loaded and self.printers.count() > 1 and not self.busy)
+        self.refresh.setEnabled(loaded and mode is not None and not self.busy)
+        if self.pending:
+            self.reset.setText("Sprawdź rozliczenie" if self.pending.transport == "sim" else "Sprawdź po restarcie")
+            ready = self.pending.transport == "sim" or (
+                isinstance(device, Device) and device.transport == self.pending.transport
+                and device.identity.serial == self.pending.serial)
+        else:
+            self.reset.setText("Zresetuj")
+            ready = (self.preview is not None and self.preview.settings == self.selected_settings()
+                     and self.preview.changed_count > 0 and bool(self.remaining))
+        self.reset.setEnabled(loaded and not self.busy and bool(ready))
 
-    def start(self, action, fn, done, settings):
+    def clear_devices(self):
+        self.printers.blockSignals(True)
+        self.printers.clear()
+        self.printers.addItem("Wybierz drukarkę", None)
+        self.printers.blockSignals(False)
+        self.preview = None
+
+    @Slot()
+    def key_changed(self):
+        self.settings = self.license_id = self.pending = None
+        self.set_remaining(None)
+        self.mode.blockSignals(True)
+        self.mode.clear()
+        self.mode.addItem("Wybierz połączenie", None)
+        self.mode.blockSignals(False)
+        self.clear_devices()
+        self.status_text()
+        self.sync()
+
+    def start(self, message, job, completed):
         if self.busy:
             return
         self.busy = True
-        self.result.set(action + "…")
+        self.completed = completed
+        self.status_text(message)
         self.sync()
-        self.progress.start(12)
+        self.worker = Worker(job, self.key.text().strip())
+        self.worker.signals.done.connect(self.on_done, Qt.ConnectionType.QueuedConnection)
+        self.worker.signals.failed.connect(self.on_failed, Qt.ConnectionType.QueuedConnection)
+        QThreadPool.globalInstance().start(self.worker)
 
-        def run():
+    @Slot(object)
+    def on_done(self, data):
+        done = self.completed
+        self.completed = self.worker = None
+        self.busy = False
+        try:
+            if done:
+                done(data)
+        except Exception as exc:
+            self.on_failed(str(exc))
+        self.sync()
+
+    @Slot(str)
+    def on_failed(self, error):
+        self.worker = self.completed = None
+        self.busy = False
+        self.preview = None
+        if self.license_id:
             try:
-                result = fn()
-                self.events.put(("done", done, result))
-            except Exception as exc:
-                err = str(exc) or type(exc).__name__
-                if settings.key:
-                    err = err.replace(settings.key, "[klucz ukryty]")
-                self.events.put(("error", err))
-        threading.Thread(target=run, daemon=True).start()
+                self.pending = self.store.load(self.license_id)
+            except Exception:
+                pass
+        key = self.key.text().strip()
+        error = error.replace(key, "[klucz ukryty]") if key else error
+        if self.pending:
+            error += " Nie ponawiaj resetu — sprawdź stan operacji."
+        self.status_text(error, error=True)
+        self.sync()
 
-    def poll(self):
-        while True:
-            try:
-                event = self.events.get_nowait()
-            except queue.Empty:
-                break
-            if event[0] == "op":
-                self.op.set(event[1])
-                continue
-            self.busy = False
-            self.progress.stop()
-            if event[0] == "done":
-                event[1](event[2])
-            else:
-                self.result.set("Błąd: " + event[1])
-                # A failed write is never silently retried.
-            self.sync()
-        self.root.after(100, self.poll)
+    @Slot()
+    def load_key(self):
+        if self.busy or not self.key.text().strip():
+            return
+        self.key_changed()
+        config = replace(self.base, key=self.key.text().strip())
+        def job():
+            balance = self.controller.balance(config)
+            kind = balance.get("kind")
+            if kind not in ("live", "sandbox"):
+                raise ServiceError("Nieznany typ klucza produktu.")
+            if kind == "sandbox" and not self.sandbox:
+                raise ServiceError("To klucz testowy. Uruchom aplikację w trybie testowym.")
+            license_id = balance["license_id"]
+            pending = self.store.load(license_id)
+            if pending:
+                state = self.controller.operation(config, pending.operation_id)
+                if state.get("billing_state") in ("settled", "released", "none"):
+                    self.store.clear(license_id)
+                    pending = None
+            return balance, pending
 
-    def update_counts(self, data):
-        for k, v in self.counts.items():
-            value = data.get(k)
-            v.set(str(value) if type(value) is int else "—")
-
-    def balance(self):
-        s = self.settings()
         def done(data):
-            self.update_counts(data)
-            self.result.set("Połączenie z serwerem działa. Typ klucza: " + str(data.get("kind", "—")))
-        self.start("Sprawdzanie salda", lambda: self.controller.balance(s), done, s)
+            balance, self.pending = data
+            self.settings, self.license_id = config, balance["license_id"]
+            self.set_remaining(balance["credits_remaining"])
+            self.mode.blockSignals(True)
+            self.mode.clear()
+            self.mode.addItem("Wybierz połączenie", None)
+            if balance["kind"] == "sandbox":
+                self.mode.addItem("Symulator (test)", "sim")
+            else:
+                self.mode.addItem("USB", "usb")
+                self.mode.addItem("Wi-Fi", "snmp")
+            self.mode.blockSignals(False)
+            if self.pending:
+                self.status_text("Poprzednia operacja oczekuje na sprawdzenie. Wybierz drukarkę.")
+            elif not self.remaining:
+                self.status_text("Brak dostępnych użyć.")
+            else:
+                self.status_text("Klucz wczytany. Wybierz typ połączenia.")
+        self.start("Sprawdzanie klucza…", job, done)
 
-    def read_plan(self):
-        self.clear_plan()
-        s = self.settings()
+    @Slot()
+    def mode_changed(self):
+        self.clear_devices()
+        self.sync()
+        if self.mode.currentData() and self.settings and not self.busy:
+            self.scan()
+
+    @Slot()
+    def scan(self):
+        if self.busy or not self.settings:
+            return
+        mode = self.mode.currentData()
+        if not mode:
+            return
+        self.clear_devices()
+
+        def job():
+            if mode == "snmp":
+                return discover_wifi(extra_ip=self.extra_ip)
+            if mode == "usb":
+                return discover_usb()
+            return [Device("sim", PrinterIdentity("L3160", "SIMULATED-0001", "EPSON", "SIM"))]
+
+        def done(devices):
+            self.printers.blockSignals(True)
+            for device in devices:
+                label = "Epson L3160 (symulator)" if mode == "sim" else device.label
+                if not device.supported:
+                    label += " – nieobsługiwany"
+                self.printers.addItem(label, device)
+            self.printers.blockSignals(False)
+            if devices:
+                self.status_text("Wybierz drukarkę z listy.")
+            elif mode == "usb":
+                self.status_text("Nie wykryto dostępnego USB. Sprawdź kabel lub użyj Wi-Fi.", error=True)
+            else:
+                self.status_text("Nie znaleziono drukarki. Sprawdź Wi-Fi i kliknij Odśwież.", error=True)
+        self.start("Wyszukiwanie drukarek…", job, done)
+
+    @Slot()
+    def printer_changed(self):
+        self.preview = None
+        device = self.selection()
+        self.sync()
+        if self.busy or not isinstance(device, Device):
+            return
+        if not device.supported:
+            self.status_text("Ten model nie jest jeszcze obsługiwany.", error=True)
+            return
+        if self.pending:
+            if device.transport == self.pending.transport and device.identity.serial == self.pending.serial:
+                self.status_text("Wybrano drukarkę poprzedniej operacji. Sprawdź po restarcie.")
+            else:
+                self.status_text("Wybierz drukarkę poprzedniej operacji, aby sprawdzić wynik.", error=True)
+            return
+        settings = self.selected_settings()
         def done(preview):
             self.preview = preview
-            self.counts["credits_remaining"].set(str(preview.credits_remaining))
-            self.device.set(f'{preview.device["model"]}   |   S/N: {preview.device["serial"]}   |   Zmiany: {preview.changed_count}')
-            for a, b, c in preview.changes:
-                self.tree.insert("", "end", values=(a, b, c), tags=("changed",) if b != c else ())
-            self.result.set("Podgląd: nie wykonano zapisu ani nie zarezerwowano kredytu."
-                            if preview.changed_count else "Licznik nie wymaga zmian. Nie pobrano kredytu.")
-        self.start("Odczytywanie planu", lambda: self.controller.preview(s), done, s)
-
-    def reset(self):
-        s, preview = self.settings(), self.preview
-        if not preview or not preview.changed_count:
-            return
-        real = s.transport != "sim"
-        if real and not self.replaced.get():
-            return
-        prompt = WARNING if real else "Wykonać reset symulatora? Nie zmieni fizycznej drukarki. Udany test zużyje jeden kredyt sandbox."
-        if real:
-            prompt += f'\n\nDrukarka: {preview.device["model"]}\nS/N: {preview.device["serial"]}'
-        if not messagebox.askyesno(TITLE, prompt, default="no", icon="warning" if real else "question", parent=self.root):
-            self.result.set("Anulowano. Nie wykonano zapisu.")
-            return
-        replaced = self.replaced.get() if real else False
-        self.clear_plan()
-        def work():
-            result = self.controller.apply(s, preview, physically_replaced=replaced,
-                                           confirmed=True, on_operation=lambda op: self.events.put(("op", op)))
-            return self.with_balance(s, result)
-        self.start("Wykonywanie resetu — nie wyłączaj drukarki", work, self.show_result, s)
-
-    def with_balance(self, settings, result):
-        try:
-            balance = self.controller.balance(settings)
-        except Exception:
-            balance = {}
-        return result, balance
-
-    def show_result(self, payload):
-        data, balance = payload
-        self.update_counts(balance)
-        self.op.set(data.get("operation_id", self.op.get()))
-        billing = "Rozliczenie: " + BILLING.get(data.get("billing_state"), "Niepotwierdzone")
-        if data.get("post_restart_verified") is True:
-            message = "Weryfikacja po restarcie zakończona pomyślnie."
-        elif data.get("post_restart_verified") is False:
-            message = "Weryfikacja po restarcie nie powiodła się. Sprawdź stan drukarki; nie ponawiaj zapisu."
-        elif data.get("state") == "memory_verified":
-            if data.get("restart_required") or data.get("billing_state") == "held":
-                message = "Pamięć zweryfikowana. Uruchom drukarkę ponownie i kliknij Potwierdź restart."
-            elif data.get("billing_state") == "settled" and self.settings().transport == "sim":
-                message = "Test symulatora zakończony pomyślnie. Nie zmieniono fizycznej drukarki."
-            elif data.get("billing_state") == "settled":
-                message = "Zapis i rozliczenie potwierdzone. Nie dowodzi to usunięcia wcześniej istniejącej blokady."
+            self.set_remaining(preview.credits_remaining)
+            if not preview.changed_count:
+                self.status_text("Drukarka jest dostępna. Licznik nie wymaga resetu.")
+            elif not self.remaining:
+                self.status_text("Drukarka jest dostępna, ale nie masz pozostałych użyć.", error=True)
             else:
-                message = "Zapis zweryfikowany; nie jest to dowód usunięcia blokady drukarki."
-        elif data.get("state") == "no_change":
-            message = "Brak zmian, bez opłaty."
-        elif data.get("state") in ("interrupted", "not_attempted", "issued"):
-            message = "Operacja wymaga weryfikacji. Nie ponawiaj zapisu w ciemno."
-        else:
-            message = "Stan operacji: " + str(data.get("state", "nieznany"))
-        if data.get("reported") is False:
-            message += " Serwer nie potwierdził raportu. Sprawdź stan według ID."
-        self.result.set(message + " " + billing + ".")
+                self.status_text("Drukarka jest dostępna i gotowa do resetu.")
+        self.start("Sprawdzanie dostępności drukarki…",
+                   lambda: self.controller.preview(settings, expected_serial=device.identity.serial), done)
 
-    def lookup(self):
-        s, op = self.settings(), self.op.get().strip()
-        self.start("Sprawdzanie operacji", lambda: self.with_balance(s, self.controller.operation(s, op)),
-                   self.show_result, s)
+    def ask(self, title, text, accept, *, warning=False):
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setIcon(QMessageBox.Icon.Warning if warning else QMessageBox.Icon.Question)
+        box.setText(text)
+        yes = box.addButton(accept, QMessageBox.ButtonRole.AcceptRole)
+        no = box.addButton("Anuluj", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(no)
+        box.setEscapeButton(no)
+        box.exec()
+        return box.clickedButton() is yes
 
-    def confirm(self):
-        s, op = self.settings(), self.op.get().strip()
-        if not messagebox.askyesno(TITLE, "Czy drukarka została wyłączona, ponownie włączona i jest gotowa do odczytu?\n"
-                                   "Sprawdzenie nie zapisuje pamięci ani nie rezerwuje nowego kredytu.",
-                                   parent=self.root, default="no"):
+    @Slot()
+    def reset_clicked(self):
+        if self.busy or not self.reset.isEnabled():
             return
-        self.start("Weryfikacja po restarcie", lambda: self.with_balance(
-            s, self.controller.confirm(s, op, restart_confirmed=True)), self.show_result, s)
-
-    def close(self):
-        if self.busy:
-            messagebox.showwarning(TITLE, "Poczekaj na zakończenie operacji.", parent=self.root)
+        if self.pending:
+            self.verify_pending()
+            return
+        config, preview = self.selected_settings(), self.preview
+        real = config.transport != "sim"
+        if real:
+            accepted = self.ask("Wymiana absorbera", WARNING,
+                                "Absorber wymieniony – zresetuj", warning=True)
         else:
-            self.root.destroy()
+            accepted = self.ask("Reset testowy", "Test nie zmieni fizycznej drukarki. Zużyje jedno użycie testowe.",
+                                "Zresetuj symulator")
+        if not accepted:
+            self.status_text("Anulowano. Nie zużyto użycia.")
+            return
+        license_id = self.license_id
+        self.preview = None
+
+        def job():
+            def record(op):
+                self.store.save(license_id, Pending(op, config.transport, preview.device["serial"]))
+            result = self.controller.apply(config, preview, physically_replaced=real, confirmed=True,
+                                           on_operation=record)
+            return self.collect(config, license_id, result)
+
+        self.start("Resetowanie… Nie odłączaj drukarki.", job, self.reset_done)
+
+    def collect(self, config, license_id, result):
+        if result.get("billing_state") in ("settled", "released", "none"):
+            self.store.clear(license_id)
+        pending = self.store.load(license_id)
+        try:
+            credit = self.controller.balance(config).get("credits_remaining")
+        except Exception:
+            credit = result.get("credits_remaining")
+        return result, pending, credit
+
+    def reset_done(self, data):
+        result, self.pending, credit = data
+        self.set_remaining(credit)
+        if result.get("post_restart_verified") is True or (
+                result.get("state") == "memory_verified" and result.get("billing_state") == "settled"):
+            self.status_text("Reset zakończony pomyślnie. Użycie rozliczone.")
+        elif result.get("post_restart_verified") is False:
+            self.status_text("Nie potwierdzono resetu po restarcie. Użycie nie zostało rozliczone. Skontaktuj się ze sprzedawcą.", error=True)
+        elif result.get("state") == "no_change":
+            self.status_text("Nie było zmian do wykonania. Nie zużyto użycia.")
+        elif result.get("state") == "memory_verified" and self.pending:
+            self.status_text("Zapis potwierdzony. Uruchom ponownie drukarkę i sprawdź wynik.")
+        elif result.get("billing_state") == "released":
+            self.status_text("Reset nieudany. Użycie zostało zwrócone.", error=True)
+        else:
+            self.status_text("Nie udało się potwierdzić resetu. Nie ponawiaj zapisu; sprawdź wynik lub skontaktuj się ze sprzedawcą.", error=True)
+        self.sync()
+        if self.pending and result.get("restart_required") and result.get("reported"):
+            QMessageBox.information(self, TITLE, "Wyłącz i ponownie włącz drukarkę. "
+                                    "Gdy będzie gotowa, kliknij „Sprawdź po restarcie”.")
+
+    def verify_pending(self):
+        marker, license_id = self.pending, self.license_id
+        config = self.selected_settings()
+        if marker.transport == "sim":
+            config = self.settings
+            self.start("Sprawdzanie rozliczenia…", lambda: self.collect(
+                config, license_id, self.controller.operation(config, marker.operation_id)), self.reset_done)
+            return
+        if not config or config.transport != marker.transport:
+            return
+        if not self.ask("Sprawdzenie resetu", "Czy drukarka została wyłączona, ponownie włączona i jest gotowa?",
+                        "Tak, sprawdź"):
+            return
+
+        def job():
+            state = self.controller.operation(config, marker.operation_id)
+            if state.get("billing_state") == "held":
+                state = self.controller.confirm(config, marker.operation_id, restart_confirmed=True)
+            return self.collect(config, license_id, state)
+        self.start("Sprawdzanie drukarki po restarcie…", job, self.reset_done)
+
+    def closeEvent(self, event):
+        if self.busy:
+            self.status_text("Poczekaj na zakończenie bieżącej operacji.")
+            event.ignore()
+        else:
+            event.accept()
 
 
 def main(argv=None):
-    parser = ArgumentParser(description="Printer Service — aplikacja okienkowa")
-    parser.add_argument("--server", default="http://127.0.0.1:8080")
+    parser = ArgumentParser(description=TITLE)
+    parser.add_argument("--server", default=os.environ.get("PRINTER_LICENSE_SERVER"))
+    parser.add_argument("--ca-file", default=os.environ.get("PRINTER_LICENSE_CA"))
+    parser.add_argument("--sandbox", action="store_true", help="Włącz klucze testowe i symulator.")
+    parser.add_argument("--insecure-sandbox", action="store_true", help="Jawna zgoda na HTTP dla sandbox w LAN.")
+    parser.add_argument("--printer-ip", default="", help="Dodatkowy lokalny IP do wykrycia (diagnostyka).")
     parser.add_argument("--journal-dir", default="journals")
+    parser.add_argument("--support", default=os.environ.get("PRINTER_SERVICE_SUPPORT", ""))
     args = parser.parse_args(argv)
-    try:
-        root = tk.Tk()
-    except tk.TclError as exc:
-        parser.exit(1, f"Nie można otworzyć okna Tk: {exc}\n")
-    App(root, DesktopController(args.journal_dir), args.server)
-    root.mainloop()
-    return 0
+    if not args.server:
+        parser.error("Podaj --server lub ustaw PRINTER_LICENSE_SERVER.")
+    app = QApplication(sys.argv[:1])
+    app.setStyle("Fusion")
+    app.setFont(QFont("Segoe UI", 10))
+    journal_path = Path(args.journal_dir).resolve()
+    journal_path.mkdir(parents=True, exist_ok=True)
+    # Protect local recovery markers against concurrent GUI instances.
+    lock = QLockFile(str(journal_path / "desktop.lock"))
+    lock.setStaleLockTime(0)
+    if not lock.tryLock(0):
+        QMessageBox.warning(None, TITLE, "Aplikacja jest już otwarta. Zamknij poprzednie okno.")
+        return 1
+    window = Window(DesktopController(args.journal_dir), PendingStore(args.journal_dir),
+                    args.server, ca_file=args.ca_file or "", sandbox=args.sandbox,
+                    insecure_sandbox=args.insecure_sandbox, extra_ip=args.printer_ip,
+                    support=args.support)
+    window.show()
+    return app.exec()
 
 
 if __name__ == "__main__":

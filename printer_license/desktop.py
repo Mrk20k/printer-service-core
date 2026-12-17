@@ -7,7 +7,7 @@ import os
 from printer_core.journal import JsonlJournal
 from printer_core.models import ServiceError
 from printer_core.snmp import SnmpTransport
-from printer_core.transports import Simulator
+from printer_core.transports import Simulator, UsbD4Transport
 from .client import HttpApi, LicensedClient
 from .common import SandboxProfiles, hex_id
 
@@ -21,6 +21,7 @@ class Settings:
     insecure_sandbox: bool = False
     ca_file: str = ""
     model: str = "L3160"
+    usb_index: int | None = None
 
 
 def plan_signature(plan):
@@ -65,19 +66,21 @@ class DesktopController:
         if settings.transport == "sim":
             # Every new sandbox test starts at the same synthetic state.
             return Simulator(settings.model, SandboxProfiles(), lab_mode=True)
+        if settings.transport == "usb":
+            return UsbD4Transport(settings.usb_index)
         return SnmpTransport(settings.ip, os.getenv("PRINTER_SNMP_COMMUNITY", "public"))
 
     @contextmanager
     def _client(self, settings):
         api = self._api(settings)
-        if settings.model != "L3160" or settings.transport not in ("sim", "snmp"):
-            raise ServiceError("Aplikacja obsługuje L3160 przez Wi-Fi lub symulator.")
+        if settings.model != "L3160" or settings.transport not in ("sim", "snmp", "usb"):
+            raise ServiceError("Aplikacja obsługuje L3160 przez Wi-Fi, USB lub symulator.")
         if settings.transport == "sim":
             if not settings.key.startswith("PSC-S-"):
                 raise ServiceError("Symulator wymaga klucza testowego (PSC-S).")
         elif not api.secure or not settings.key.startswith("PSC-L-"):
             raise ServiceError("Fizyczna drukarka wymaga HTTPS i klucza LIVE (PSC-L).")
-        elif not settings.ip:
+        elif settings.transport == "snmp" and not settings.ip:
             raise ServiceError("Podaj lokalny adres IP drukarki.")
         transport = self.transport_factory(settings)
         try:
@@ -92,10 +95,14 @@ class DesktopController:
         return self._api(settings).request("POST", "/v2/operation",
                                            {"operation_id": hex_id(operation_id)})
 
-    def preview(self, settings):
+    def preview(self, settings, *, expected_serial=None):
         plans = []
         with self._client(settings) as client:
-            client.reset(settings.model, on_plan=plans.append)
+            def check(plan):
+                if expected_serial is not None and plan["device"]["serial"] != expected_serial:
+                    raise ServiceError("Wybrana drukarka zmieniła się. Wyszukaj ją ponownie.")
+                plans.append(plan)
+            client.reset(settings.model, on_plan=check)
         plan = plans[0]
         return Preview(settings, plan_signature(plan), plan["operation_id"],
                        plan["credits_remaining"])
@@ -124,7 +131,7 @@ class DesktopController:
                                 on_plan=guard)
 
     def confirm(self, settings, operation_id, *, restart_confirmed=False):
-        if settings.transport != "snmp" or not restart_confirmed:
+        if settings.transport not in ("snmp", "usb") or not restart_confirmed:
             raise ServiceError("Potwierdź ponowne uruchomienie fizycznej drukarki.")
         with self._client(settings) as client:
             return client.confirm(settings.model, hex_id(operation_id),
