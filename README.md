@@ -1,4 +1,4 @@
-# Printer Service Core — v0.15.1
+# Printer Service Core — v0.15.2
 
 Prototyp silnika serwisowego Epson z trybem laboratoryjnym. Nie wymaga serwera WIC, nie modyfikuje WIC i nie wykorzystuje jego kodu ani danych. Wersja źródłowa Python 3.11+ (testowana offline na Python 3.12). Projekt zawiera oryginalną bazę i transport D4 ReInkPy na licencji AGPL-3.0-or-later; patrz LICENSE i UPSTREAM.md. Jest to wersja developerska, a nie gotowy produkt zamknięty lub certyfikowane narzędzie serwisowe.
 
@@ -214,7 +214,7 @@ Panel webowy na Ubuntu (osobna usługa, dostęp tylko z localhost): [instrukcja 
 
 [Instrukcja budowania testowej wersji i wdrożenia strony PaperReset z Turnstile](docs/WINDOWS_RELEASE.md).
 
-### Windows USBPRINT – eksperymentalna diagnostyka (0.15.1)
+### Windows USBPRINT – eksperymentalna diagnostyka (0.15.2)
 
 USBPRINT to natywny sterownik drukowania Windows, odrębny od zweryfikowanego
 EPSON Utility/WinUSB. Klucz PSC-D uruchamia również wykrywanie obecnych
@@ -230,13 +230,17 @@ uruchamiać diagnostyki podczas drukowania lub działania innych narzędzi Epson
 W razie problemu z zakończeniem D4 zamknij aplikację i normalnie uruchom drukarkę
 ponownie przed kolejną próbą. Na fizycznym SX235W potwierdzono otwarcie,
 IEEE1284, inicjalizację D4 i odpowiedź di; odczyt ST2 i EEPROM pozostaje
-niepotwierdzony. Wersja 0.15.1 odrzuca powtórzoną odpowiedź di w miejsce ST2
+niepotwierdzony. Wersja 0.15.2 odrzuca powtórzoną odpowiedź di w miejsce ST2
 i czeka w ograniczonym czasie na właściwy status, bez ponawiania polecenia.
-Nie przyjmuje ścieżki Windows jako numeru seryjnego.
+Nie przyjmuje ścieżki Windows jako numeru seryjnego. W 0.15.2 kanał D4 rev 0x20
+żąda jednego kredytu transmisji, uwzględnia grant OpenChannelReply i odrzuca
+nieudane żądanie kredytu przed wysłaniem polecenia odczytu.
 
 Raporty w panelu Diagnostyka zawierają ograniczoną listę etapów USBPRINT,
 PID, MI, kod błędu Windows (gdy dostępny) i odpowiedzi serwisowe. Nie wysyłają
 pełnej ścieżki urządzenia ani surowych danych kolejki wydruku. Raporty v0.14
-pozostają zgodne. Jeśli serwer nie obsługuje jeszcze raportów USBPRINT z
-wersji 0.15.0, należy zaktualizować serwer i panel: istniejący skrypt `sudo bash deploy/upgrade-catalog.sh` (schemat 5 bez
-nowej migracji, kopia bazy i kontrola nierozliczonych operacji).
+pozostają zgodne. Wersja 0.15.2 dodaje opcjonalne nagłówki ramek D4
+i numeryczne komunikaty kanału transakcyjnego (bez danych drukowania).
+Przed instalacją klienta 0.15.2 zaktualizuj serwer i panel istniejącym
+skryptem `sudo bash deploy/upgrade-catalog.sh` (schemat 5 bez nowej migracji,
+kopia bazy i kontrola nierozliczonych operacji).

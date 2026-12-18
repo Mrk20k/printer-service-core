@@ -247,12 +247,17 @@ class UsbPrintPipe:
             self.event(self.stage, "error", exc)
             raise
 
+    def _frame(self, direction, frame):
+        if self.trace is not None and self.stage != "d4_enter":
+            self.trace.usbprint_frame(self.stage, direction, frame)
+
     def write(self, data):
         count = self._transfer("write", data)
         if count != len(data):
             self.failed = True
             self.event(self.stage, "error")
             raise ServiceError("USBPRINT: niepełna transmisja; nie ponawiam polecenia.")
+        self._frame("tx", data)
         return count
 
     def read(self):
@@ -273,6 +278,8 @@ class UsbPrintPipe:
                                 raise ServiceError("USBPRINT: brak potwierdzenia wejścia D4.")
                             self.event("d4_enter", "ok")
                             self.stage = "d4_init"
+                        else:
+                            self._frame("rx", frame)
                         return frame
                 data = self._transfer("read", 512)
                 if not data:
@@ -300,7 +307,7 @@ class UsbPrintTransport:
     read_only = True
 
     def __init__(self, interface, trace=None, *, pipe_factory=UsbPrintPipe):
-        from reinkpy.d4 import D4Link
+        from reinkpy.d4 import D4Link, protocol_0x20
         from reinkpy.epson import EpsonD4
         self.pipe = pipe_factory(interface, trace)
         self.trace, self.interface = trace, interface
@@ -313,10 +320,22 @@ class UsbPrintTransport:
             self.link_open = True
             self.pipe.event("d4_init", "ok")
             self.pipe.stage = "channel_open"
-            reply = self.link.txn("OpenChannel", *self.channel.cid)
+            # IEEE 1284.4 rev 0x20: maximum outstanding credit=0 asks
+            # the peer not to grant credit. Request one packet at a time
+            # for this experimental channel, not the upstream zero default.
+            self.rev20 = self.link.txn.protocol is protocol_0x20
+            if self.rev20:
+                reply = self.link.txn("OpenChannel", *self.channel.cid, 0x100, 0x100, 1)
+            else:
+                reply = self.link.txn("OpenChannel", *self.channel.cid)
             if reply is None or reply.result != 0 or (reply.sidP, reply.sidS) != self.channel.cid:
                 raise ServiceError("USBPRINT: kanał EPSON-CTRL odrzucony.")
             self.opened = True
+            # ReInkPy accounts for header and CreditRequestReply grants,
+            # but not the initial grant in OpenChannelReply.
+            granted = getattr(reply, "grantedCredit", None)
+            if self.rev20 and granted is not None:
+                self.channel.credit += granted
             self.pipe.event("channel_open", "ok")
         except Exception as exc:
             if not isinstance(exc, UnsupportedModel):
@@ -335,6 +354,19 @@ class UsbPrintTransport:
                 and frame[:2] == b"||" and int.from_bytes(frame[2:4], "little") == len(frame)-4
                 and frame[6:9] == bytes((65, 190, 160)))
 
+    def _ensure_credit(self):
+        if self.channel.credit > 0 or not self.rev20:
+            return
+        # Avoid ReInkPy's implicit requests with maxCredit=0. Only send
+        # application data after a successful grant on the expected channel.
+        if self.link.txn.credit <= 0:
+            raise ServiceError("USBPRINT: brak kredytu kanału transakcyjnego D4.")
+        reply = self.link.txn("CreditRequest", *self.channel.cid, 1)
+        if (reply is None or reply.result != 0
+                or (reply.sidP, reply.sidS) != self.channel.cid
+                or self.channel.credit <= 0):
+            raise ServiceError("USBPRINT: nie przyznano kredytu EPSON-CTRL.")
+
     def exchange(self, frame):
         if not self.opened or not self._allowed(frame):
             raise ServiceError("USBPRINT: dozwolone są wyłącznie polecenia odczytu.")
@@ -343,6 +375,7 @@ class UsbPrintTransport:
         try:
             # Channel.__call__ does not verify that send succeeded. Do not
             # accept a previous reply when the protocol granted no TX credit.
+            self._ensure_credit()
             if self.channel.send(frame) is None:
                 raise ServiceError("USBPRINT: brak kredytu transmisji D4.")
             raw = self.channel.retreive()

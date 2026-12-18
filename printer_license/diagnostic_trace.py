@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from printer_core import __version__
 from printer_core.status import HEADER
-from .common import ApiError, canonical, exact_fields, hex_id, identity_dict, identity_from_dict
+from .common import MAX_BODY, ApiError, canonical, exact_fields, hex_id, identity_dict, identity_from_dict
 
 STAGES = ("discovery", "transport_open", "identify", "prepare", "plan", "eeprom_read",
           "status", "identity_recheck", "report", "result", "transport_close")
@@ -22,6 +22,12 @@ MAX_SAMPLE = 1024
 USBPRINT_STAGES = ("enumerate", "open", "ieee1284", "d4_enter", "d4_init", "channel_open",
                    "identify", "status", "eeprom", "channel_close", "d4_exit")
 MAX_USBPRINT_EVENTS = 64
+MAX_USBPRINT_FRAMES = 64
+# Only fixed-format link-control messages, never arbitrary application or
+# print payloads. Revision 0x10 also uses a few different lengths.
+D4_CONTROL_LENGTHS = {0x00:(2,), 0x80:(3,), 0x01:(9,11), 0x81:(12,),
+                      0x02:(3,4), 0x82:(4,), 0x03:(5,), 0x83:(4,),
+                      0x04:(5,7), 0x84:(6,), 0x08:(1,), 0x88:(2,), 0x7f:(4,)}
 KEY_PATTERN = re.compile(rb"PSC-[SLD]-[A-Za-z0-9_-]{43}")
 
 
@@ -54,6 +60,7 @@ class Trace:
         self.lock = Lock()
         self.omitted = 0
         self.usbprint_events = []
+        self.usbprint_frames = []
 
     def identify(self, identity):
         try:
@@ -89,6 +96,23 @@ class Trace:
             self.usbprint_events.append({"stage":stage,"result":result,"pid":pid,
                                         "mi":mi,"winerror":winerror})
 
+    def usbprint_frame(self, stage, direction, frame):
+        # Record the D4 header and, for recognized management messages only,
+        # the small fixed-format numeric control packet. No data channel
+        # payload, local device path, EEPROM value, job or license data here.
+        if len(frame)<6 or int.from_bytes(frame[2:4],"big")!=len(frame):
+            return
+        payload=frame[6:]
+        control=None
+        if frame[:2]==b"\0\0" and payload and len(payload) in D4_CONTROL_LENGTHS.get(payload[0],()):
+            control=payload.hex()
+        with self.lock:
+            if len(self.usbprint_frames)>=MAX_USBPRINT_FRAMES:
+                self.omitted=min(self.omitted+1,1000000)
+                return
+            self.usbprint_frames.append({"stage":stage,"direction":direction,
+                                         "header":frame[:6].hex(),"control":control})
+
     def body(self, exc=None, *, unavailable=(), reason=None):
         code = ("no_device" if exc is None else
                 "api_error" if isinstance(exc, ApiError) else
@@ -111,13 +135,23 @@ class Trace:
                 "responses":list(self.samples), "omitted":self.omitted}
         if self.usbprint_events:
             body["usbprint_events"]=list(self.usbprint_events)
+        if self.usbprint_frames:
+            body["usbprint_frames"]=list(self.usbprint_frames)
+            # Do not let new telemetry push a previously valid report over
+            # the existing API/proxy limit. Preserve earliest frames.
+            while body["usbprint_frames"] and len(canonical(body).encode())>MAX_BODY:
+                body["usbprint_frames"].pop()
+                body["omitted"]=min(body["omitted"]+1,1000000)
+            if not body["usbprint_frames"]:
+                del body["usbprint_frames"]
         return body
 
 
 def validate(body):
     fields=("state","report_id","operation_id","device","transport","stage","reason",
             "http_status","client_version","unavailable","responses","omitted")
-    exact_fields(body, fields+("usbprint_events",) if isinstance(body,dict) and "usbprint_events" in body else fields)
+    optional=tuple(k for k in ("usbprint_events","usbprint_frames") if isinstance(body,dict) and k in body)
+    exact_fields(body, fields+optional)
     hex_id(body["report_id"])
     if body["operation_id"] is not None:
         hex_id(body["operation_id"])
@@ -166,6 +200,22 @@ def validate(body):
             require(v is None or isinstance(v,str) and re.fullmatch(r"[0-9A-F]{%d}" % width,v) is not None)
         code=event["winerror"]
         require(code is None or type(code) is int and 0<=code<=0xffffffff)
+    frames=body.get("usbprint_frames",[])
+    require(isinstance(frames,list) and len(frames)<=MAX_USBPRINT_FRAMES and (not frames or bool(events)))
+    for frame in frames:
+        exact_fields(frame,("stage","direction","header","control"))
+        require(frame["stage"] in USBPRINT_STAGES and frame["direction"] in ("tx","rx"))
+        head=frame["header"]
+        require(isinstance(head,str) and re.fullmatch(r"[0-9a-f]{12}",head) is not None)
+        header=bytes.fromhex(head)
+        length=int.from_bytes(header[2:4],"big")
+        require(6<=length<=4096)
+        control=frame["control"]
+        if control is not None:
+            require(header[:2]==b"\0\0" and isinstance(control,str)
+                    and re.fullmatch(r"(?:[0-9a-f]{2}){1,12}",control) is not None)
+            raw=bytes.fromhex(control)
+            require(len(raw)==length-6 and len(raw) in D4_CONTROL_LENGTHS.get(raw[0],()))
     require(body["reason"] not in ("usbprint_probe","usbprint_read") or bool(events))
     encoded=canonical(body)
     require(not KEY_PATTERN.search(encoded.encode()))

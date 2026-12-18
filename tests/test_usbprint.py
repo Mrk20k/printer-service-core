@@ -14,7 +14,7 @@ from printer_core.status import HEADER
 from printer_core.usb_print import (Interface, UsbPrintPipe, UsbPrintTransport,
                                     NativeError, D4_ENTER_REPLY, _model)
 from printer_license.diagnostic_trace import Trace, validate
-from printer_license.common import ApiError
+from printer_license.common import ApiError, MAX_BODY, canonical
 from printer_license.desktop import DesktopController, Settings
 from printer_license.discovery import discover_usbprint, discover_usb, preferred_device, Device
 from printer_license.client import LicensedClient
@@ -30,7 +30,8 @@ ST2 = HEADER + len(ST2_PAYLOAD).to_bytes(2,"little") + ST2_PAYLOAD
 class FakeNative:
     """Respond with D4 rev 0x20 packets, fragmented across native reads."""
     def __init__(self, path, *, fail=None, identity=USB_ID, di_serial=SERIAL,
-                 duplicate_ids=0, status_reply=ST2, empty_before_reads=0):
+                 duplicate_ids=0, status_reply=ST2, empty_before_reads=0,
+                 initial_credit=0, credit_result=0, credit_grant=1):
         self.path=path
         self.fail=fail
         self.identity=identity
@@ -39,6 +40,9 @@ class FakeNative:
         self.status_reply=status_reply
         self.empty_before_reads=empty_before_reads
         self.empty_reads_remaining=empty_before_reads
+        self.initial_credit=initial_credit
+        self.credit_result=credit_result
+        self.credit_grant=credit_grant
         self.last_di=None
         self.rx=b""
         self.tx=[]
@@ -66,9 +70,9 @@ class FakeNative:
             opcode=payload[0]
             response={
                 0:b"\x80\x00\x20",
-                1:b"\x81\x00\x02\x02\x01\x00\x01\x00\x00\x00\x00\x00",
+                1:b"\x81\x00\x02\x02\x01\x00\x01\x00\x00\x00"+self.initial_credit.to_bytes(2,"big"),
                 2:b"\x82\x00\x02\x02",
-                4:b"\x84\x00\x02\x02\x00\x01",
+                4:bytes([0x84,self.credit_result,2,2])+self.credit_grant.to_bytes(2,"big"),
                 8:b"\x88\x00",
             }[opcode]
             if self.fail=="init" and opcode==0:
@@ -128,6 +132,71 @@ class TransportTests(unittest.TestCase):
         self.assertEqual([e["stage"] for e in trace.usbprint_events][-2:],["channel_close","d4_exit"])
         self.assertNotIn(PATH,json.dumps(trace.body()))
         validate(trace.body(reason="usbprint_read"))
+
+    def test_initial_credit_is_used_without_request(self):
+        native,trace,factory=self.make(initial_credit=1,credit_result=0x0e,credit_grant=0)
+        t=factory(Interface.from_path(PATH),trace)
+        self.assertEqual(t.identify().serial,SERIAL.decode())
+        t.close()
+        # OpenChannel asks for one outstanding credit (not zero).
+        frames=[p for p in trace.usbprint_frames if p["control"]]
+        self.assertTrue(any(f["direction"]=="tx" and f["control"]=="010202010001000001" for f in frames))
+        self.assertFalse(any(f["direction"]=="tx" and f["control"].startswith("04") for f in frames))
+        self.assertTrue(any(f["direction"]=="rx" and f["control"].startswith("81")
+                            and f["control"].endswith("0001") for f in frames))
+        self.assertTrue(all(f["control"] is None for f in trace.usbprint_frames
+                            if f["header"][:4]=="0202"))
+        validate(trace.body(reason="usbprint_probe"))
+
+    def test_request_one_credit_before_sending(self):
+        native,trace,factory=self.make()
+        t=factory(Interface.from_path(PATH),trace)
+        self.assertEqual(t.identify().serial,SERIAL.decode())
+        t.close()
+        self.assertTrue(any(f["direction"]=="tx" and f["control"]=="0402020001"
+                            for f in trace.usbprint_frames))
+
+    def test_refused_or_zero_credit_does_not_send_identity(self):
+        for result,grant in ((0x0e,0),(0,0),(0x0e,1)):
+            with self.subTest(result=result,grant=grant):
+                native,trace,factory=self.make(credit_result=result,credit_grant=grant)
+                t=factory(Interface.from_path(PATH),trace)
+                with self.assertRaises(ServiceError):
+                    t.identify()
+                t.close()
+                self.assertFalse(any(p[6:]==command(b"di",b"\x01") for p in native.tx))
+                self.assertTrue(native.closed)
+                self.assertTrue(any(f["direction"]=="rx" and f["control"]
+                                    and f["control"].startswith("84") for f in trace.usbprint_frames))
+                validate(trace.body(reason="usbprint_probe"))
+
+    def test_frame_trace_does_not_record_data_channel_payload(self):
+        trace=Trace("usb")
+        trace.usbprint("identify","ok",pid="0885",mi="01")
+        payload=b"private-print-job-or-serial"
+        trace.usbprint_frame("identify","rx",D4Link.protocol.encode(payload,2,2))
+        body=trace.body(reason="usbprint_probe")
+        self.assertEqual(body["usbprint_frames"][0]["control"],None)
+        self.assertNotIn(payload.hex(),json.dumps(body))
+        validate(body)
+        for change in ({"control":"8800"},{"header":"bad"},{"direction":"bad"},{"extra":"bad"}):
+            bad={**body,"usbprint_frames":[{**body["usbprint_frames"][0],**change}]}
+            with self.assertRaises(ApiError):
+                validate(bad)
+        self.assertEqual(trace.usbprint_frames[0]["header"][:4],"0202")
+
+    def test_frame_trace_stays_within_report_limit(self):
+        trace=Trace("usb")
+        for _ in range(68):
+            trace.capture("status",b"x"*118)
+        for _ in range(64):
+            trace.usbprint("channel_open","error",pid="0885",mi="01",winerror=0xffffffff)
+            trace.usbprint_frame("channel_open","rx",D4Link.protocol.encode(bytes.fromhex("810002020100010000000001")))
+        body=trace.body(reason="usbprint_probe")
+        self.assertLessEqual(len(canonical(body).encode()),MAX_BODY)
+        self.assertGreater(body["omitted"],0)
+        self.assertEqual(len(body["responses"]),68)
+        validate(body)
 
     def test_missing_di_serial_read_st2(self):
         native,trace,factory=self.make(di_serial=b"")
@@ -259,6 +328,9 @@ class TransportTests(unittest.TestCase):
                 report=json.loads(row[0])
                 self.assertEqual(report["device"]["model"],"SX235W")
                 self.assertEqual(report["usbprint_events"][-1]["stage"],"d4_exit")
+                self.assertTrue(report["usbprint_frames"])
+                self.assertTrue(any(f["direction"]=="rx" and f["control"]=="8800"
+                                    for f in report["usbprint_frames"]))
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM reservations").fetchone()[0],0)
                 self.assertEqual(db.execute("SELECT public_enabled FROM printer_models WHERE model='SX235W'").fetchone()[0],0)
             self.assertNotIn(PATH,json.dumps(report))

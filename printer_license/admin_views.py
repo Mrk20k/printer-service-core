@@ -437,12 +437,14 @@ def diagnostic_row(row):
     events=body.get("usbprint_events",[])
     if events:
         stage += " · USBPRINT"
-        last=events[-1]
+        last=next((event for event in reversed(events) if event["result"]=="error"),events[-1])
         reason += " · "+last["stage"]+" / "+last["result"]
     count=len(body["responses"])
     summary=f'{count} odpowiedzi' if count else "Brak odpowiedzi do zapisu"
     if events:
         summary += f" · {len(events)} etapów USBPRINT"
+    if body.get("usbprint_frames"):
+        summary += f" · {len(body['usbprint_frames'])} ramek D4"
     details=f'<details><summary>{e(summary)}</summary><pre class="diagnostic-raw">{e(json.dumps(body,ensure_ascii=False,indent=2))}</pre></details>'
     return [date(row["created"]),license_link(row["license_id"]),identity,
             e({"snmp":"Wi-Fi","usb":"USB","auto":"Automatyczne"}.get(body["transport"],body["transport"])),
