@@ -185,6 +185,23 @@ class QtWorkflowTests(unittest.TestCase):
         self.assertEqual(self.printer.write_count, 0)
         self.assertEqual(self.balance(self.live), 2)
 
+    def test_diagnostic_key_auto_checks_and_never_resets(self):
+        key=self.service.issue_key("diagnostic",0)
+        self.wifi.return_value=[Device("snmp",self.printer.identity,"192.168.9.2")]
+        before=dict(self.printer.memory)
+        with patch.object(self.service,"authorize",side_effect=AssertionError("unexpected authorise")):
+            self.load(key)
+            self.assertIn("Tryb diagnostyczny",self.window.balance.text())
+            self.assertIn("Nie zmieniono pamięci",self.window.status.text())
+            self.assertEqual(self.window.reset.text(),"Sprawdź ponownie")
+            self.assertTrue(self.window.reset.isEnabled())
+            self.window.reset.click()
+            self.wait()
+            self.assertIn("Nie zmieniono pamięci",self.window.status.text())
+        self.assertEqual(self.printer.write_count,0)
+        self.assertEqual(self.printer.memory,before)
+        self.assertEqual(self.service.balance(key["key"])["spent_credits"],0)
+
     def test_missing_printer_can_refresh_without_reentering_key(self):
         with patch.object(self.service, "prepare", wraps=self.service.prepare) as prepare:
             self.load(self.live)

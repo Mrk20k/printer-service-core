@@ -1,4 +1,4 @@
-# Katalog drukarek (0.11.1)
+# Katalog drukarek (0.12.0)
 
 Panel dostępny wyłącznie lokalnie: http://127.0.0.1:8765/printers.
 Zakładka pokazuje świadomie dodane modele, a nie wszystkie potencjalne profile ReInkPy.
@@ -15,6 +15,8 @@ Jeżeli administrator zmieni preset resetu na serwerze, model bez aktualnego pot
 
 Oddzielna kolumna **Dostęp dla klientów** informuje, czy aktualny profil jest dopuszczony do używania ze zwykłymi kodami LIVE. Po pierwszym udanym teście status zmienia się automatycznie, lecz udostępnienie klientom wymaga kliknięcia **Dopuść do sprzedaży**. Wstępnie jedynym dopuszczonym modelem pozostaje L3160, z przypiętym dotychczasowym fingerprintem i adnotacją o laboratoryjnym potwierdzeniu trwałego zapisu, nie o potwierdzonym skasowaniu rzeczywistej blokady.
 
+Kod diagnostyczny PSC-D sprawdza sam odczyt na fizycznej drukarce i nigdy nie zmienia statusu modelu na Przetestowana. Zobacz [diagnostykę bez resetu](DIAGNOSTICS.md).
+
 ## Dodawanie i testowanie
 
 1. Wpisz model (np. L3150) w katalogu i opcjonalnie dodaj notatkę. Jeżeli istnieje jednoznaczny wspierany preset serwera, zobaczysz „Profil dostępny”. Jeżeli go nie ma lub wymaga dodatkowego przeglądu, nie można rozpocząć resetu. Nie wpisuj własnych adresów EEPROM z niezweryfikowanego źródła.
@@ -30,13 +32,13 @@ Profile resetu nadal znajdują się w serwerowym repozytorium TOML. Panel rejest
 
 ## Aktualizacja działającego Ubuntu
 
-Zaktualizuj źródła do v0.11.1. Zakończ wszystkie rozpoczęte resety, sprawdź zakładkę „Nieudane resety”, a następnie uruchom w katalogu repozytorium:
+Zaktualizuj źródła do v0.12.0. Zakończ wszystkie rozpoczęte resety, sprawdź zakładkę „Nieudane resety”, a następnie uruchom w katalogu repozytorium:
 
 ```bash
 sudo bash deploy/upgrade-catalog.sh
 ```
 
-Skrypt wymaga już zainstalowanego serwera i panelu, sprawdza brak nierozliczonych rezerwacji, zatrzymuje socket oraz obie aplikacje, zapisuje i weryfikuje pełną kopię SQLite (wypisuje jej ścieżkę), instaluje nowy serwer, migruje schemat 2 → 3 i aktualizuje panel. Nie modyfikuje nginx, Cloudflare, certyfikatów, hasła panelu, flagi LIVE ani dotychczasowych sald. Nie wywołuje żadnego resetu drukarki. Podczas aktualizacji nie wydawaj licencji przez CLI. W razie błędu nie przywracaj automatycznie bazy — sprawdź usługę i zachowaj kopię oraz stan po migracji. Stare procesy nie obsługują schematu 3.
+Skrypt wymaga już zainstalowanego serwera i panelu, sprawdza brak nierozliczonych rezerwacji, zatrzymuje socket oraz obie aplikacje, zapisuje i weryfikuje pełną kopię SQLite (wypisuje jej ścieżkę), instaluje nowy serwer, migruje schemat 2 lub 3 → 4 i aktualizuje panel. Nie modyfikuje nginx, Cloudflare, certyfikatów, hasła panelu, flagi LIVE ani dotychczasowych sald. Nie wywołuje żadnego resetu drukarki. Podczas aktualizacji nie wydawaj licencji przez CLI. W razie błędu nie przywracaj automatycznie bazy — sprawdź usługę i zachowaj kopię oraz stan po migracji. Stare procesy nie obsługują schematu 4.
 
 Po aktualizacji otwórz lokalny panel, sprawdź istniejące klucze i reklamacje oraz L3160. Zweryfikuj publiczne API:
 

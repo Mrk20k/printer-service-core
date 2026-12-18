@@ -185,11 +185,12 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual({r["source"] for r in self.view()[1]},{"pilot","live"})
 
     def test_schema2_migration_preserves_licenses_and_seeds_legacy(self):
+        before=self.s.balance(self.regular)
         with self.s._tx() as db:
             for t in ("printer_verifications","printer_pilots","printer_models"):
                 db.execute("DROP TABLE "+t)
+            db.execute("ALTER TABLE licenses DROP COLUMN diagnostic")
             db.execute("PRAGMA user_version=2")
-        before=self.s.balance(self.regular)
         self.s=LicenseService(self.s.db,allow_live=True)
         self.assertEqual(self.s.balance(self.regular),before)
         rows=self.view()[0]
@@ -200,7 +201,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(rows[0]["successes"],0)
         dest=self.root/"backup.sqlite3"
         snapshot(self.s.db,dest)
-        self.assertEqual(verify(dest),3)
+        self.assertEqual(verify(dest),4)
 
 
 if __name__=="__main__":

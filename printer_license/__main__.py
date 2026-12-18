@@ -38,7 +38,7 @@ def main(argv=None):
     sub = p.add_subparsers(dest="action",required=True)
     sub.add_parser("init")
     issue = sub.add_parser("issue")
-    issue.add_argument("--kind", choices=("sandbox","live"),required=True)
+    issue.add_argument("--kind", choices=("sandbox","live","diagnostic"),required=True)
     issue.add_argument("--credits",type=int,required=True)
     issue.add_argument("--label",default="")
     issue.add_argument("--order-ref",help="Unikalny identyfikator zamówienia, np. allegro:12345")

@@ -46,9 +46,11 @@ class AdminReturns:
         reason = note(reason, required=True)
         s = self.service
         with s._tx() as db:
-            row = db.execute("SELECT id,active FROM licenses WHERE id=?", (license_id,)).fetchone()
+            row = db.execute("SELECT id,active,diagnostic FROM licenses WHERE id=?", (license_id,)).fetchone()
             if row is None:
                 raise ServiceError("Nie znaleziono licencji.")
+            if row["diagnostic"]:
+                raise ServiceError("Kod diagnostyczny nie jest zamówieniem klienta.")
             if db.execute("SELECT 1 FROM printer_pilots WHERE license_id=?", (license_id,)).fetchone():
                 raise ServiceError("Kod testu fizycznego nie jest zamówieniem klienta.")
             if db.execute("SELECT 1 FROM admin_returns WHERE license_id=?", (license_id,)).fetchone():

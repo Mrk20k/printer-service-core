@@ -1,4 +1,4 @@
-# Printer Service Core — v0.11.1
+# Printer Service Core — v0.12.0
 
 Prototyp silnika serwisowego Epson z trybem laboratoryjnym. Nie wymaga serwera WIC, nie modyfikuje WIC i nie wykorzystuje jego kodu ani danych. Wersja źródłowa Python 3.11+ (testowana offline na Python 3.12). Projekt zawiera oryginalną bazę i transport D4 ReInkPy na licencji AGPL-3.0-or-later; patrz LICENSE i UPSTREAM.md. Jest to wersja developerska, a nie gotowy produkt zamknięty lub certyfikowane narzędzie serwisowe.
 
@@ -43,7 +43,7 @@ Sprzedaż kodów poza systemem (np. Allegro) z unikatowym identyfikatorem zamów
 
 ## Minimalistyczna aplikacja okienkowa (od v0.6.0)
 
-Qt 6 (PySide6 Essentials), Windows / Linux. Interfejs klienta licencyjnego API v2, oparty na projekcie użytkownika. Od v0.10.0 wczytanie klucza automatycznie rozpoczyna wykrywanie, a o kompatybilności fizycznego modelu decyduje serwer. Format API v2 pozostaje bez zmian; od v0.11.0 baza serwera ma schemat 3. Instalacja dodatku GUI w katalogu repozytorium i test przez publiczny serwer HTTPS:
+Qt 6 (PySide6 Essentials), Windows / Linux. Interfejs klienta licencyjnego API v2, oparty na projekcie użytkownika. Od v0.10.0 wczytanie klucza automatycznie rozpoczyna wykrywanie, a o kompatybilności fizycznego modelu decyduje serwer. API v2 zachowuje zgodność dla dotychczasowych kluczy; od v0.12.0 dostępny jest tryb diagnostyczny i schemat bazy 4. Instalacja dodatku GUI w katalogu repozytorium i test przez publiczny serwer HTTPS:
 
     python -m pip install -e ".[gui]"
     python -m printer_license.gui --server https://api.papersreset.pl --sandbox
@@ -55,6 +55,8 @@ Na Windows użyj `py -3` zamiast `python`. Parametry serwera są ustalane przy u
 **Fizyczne urządzenie:** serwer HTTPS z włączonym live, zaufany certyfikat, klucz PSC-L. Opcjonalnie wskaż plik CA flagą `--ca-file`. Po wczytaniu klucza z dostępnymi użyciami GUI wyszukuje USB i Wi-Fi w tle (ręczny wybór nadal dostępny). Jedną drukarkę wybiera automatycznie; w przypadku tego samego modelu i numeru seryjnego na obu transportach preferuje USB. Przy kilku różnych drukarkach użytkownik musi wybrać urządzenie. Jeśli nic nie znaleziono, GUI pokazuje instrukcję podłączenia i umożliwia odświeżenie. Przy oczekującym potwierdzeniu wcześniejszej operacji pierwszeństwo ma dokładny numer seryjny i pierwotny transport.
 
 Wybrana drukarka jest ponownie identyfikowana, a klient przekazuje model, numer seryjny, producenta i dostępny firmware w autoryzowanym `POST /v2/prepare`. Serwer wybiera profil, klient waliduje plan i wykonuje wyłącznie odczyt. Brak zgodnego profilu, brak urządzenia lub brak użyć blokują reset. Samo wykrywanie i podgląd nie dokonują zapisu do pamięci ani nie zużywają użycia. Dopiero jawne potwierdzenie fizycznej wymiany absorbera i zgodności planu umożliwia `POST /v2/authorize`; rozliczenie odbywa się po weryfikacji.
+
+**Diagnostyka bez resetu (v0.12.0):** kod PSC-D, generowany w panelu administratora, umożliwia sprawdzenie fizycznej drukarki i aktualnego presetu bez zapisu EEPROM, rozliczenia lub automatycznego zatwierdzania zgodności. [Dokumentacja](docs/DIAGNOSTICS.md).
 
 **Rozszerzanie zgodności (v0.11.0):** lokalna zakładka Drukarki rejestruje modele, umożliwia wystawienie jednorazowego kodu testu fizycznego oraz automatycznie zmienia status z „Testowana” na „Przetestowana” po pełnej weryfikacji po restarcie. Trzy statusy modeli: Dodana, Testowana, Przetestowana. Włączenie profilu dla klientów wymaga osobnego potwierdzenia. Dotychczasowy L3160 pozostaje dopuszczony z odnotowanym zakresem wcześniejszego testu. Profile wymagające przeglądu nie są wydawane. Nowy zgodny profil nie wymaga osobnej listy po stronie klienta; nowy transport USB może wymagać aktualizacji aplikacji. Zobacz [katalog i aktualizację serwera](docs/PRINTER_CATALOG.md).
 

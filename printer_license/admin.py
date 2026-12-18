@@ -266,6 +266,8 @@ def create_app(service, record, *, clock=time.monotonic):
             if name in ("printer_enable","printer_disable") and values.get("confirm") == "yes":
                 service.catalog.set_public(values.get("model"),name=="printer_enable")
                 return "Dopuszczono model do sprzedaży." if name=="printer_enable" else "Wstrzymano obsługę modelu dla klientów."
+            if name == "issue_diagnostic":
+                return service.issue_key("diagnostic",0,values.get("label","").strip())
             if name == "issue":
                 return service.issue_key(values.get("kind"), int(values.get("credits","")),
                                          values.get("label","").strip(), values.get("order_ref","").strip() or None)

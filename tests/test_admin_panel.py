@@ -143,6 +143,25 @@ class AdminTests(unittest.TestCase):
         with TestClient(api(self.service)) as public:
             self.assertEqual(public.get("/printers").status_code,404)
 
+    def test_issue_diagnostic_and_revoke_without_customer_order(self):
+        self.login()
+        self.assertIn("Wystaw klucz diagnostyczny",self.client.get("/licenses").text)
+        response=self.action(action="issue_diagnostic",label="read-only")
+        key=re.search(r'PSC-D-[A-Za-z0-9_-]{43}',response.text)[0]
+        record=self.service.balance(key)
+        self.assertEqual(record["kind"],"diagnostic")
+        self.assertEqual(record["credits"],0)
+        listing=self.client.get("/licenses?kind=diagnostic&state=active").text
+        self.assertIn("read-only",listing)
+        self.assertNotIn(key,listing)
+        self.assertNotIn("read-only",self.client.get("/licenses?kind=live").text)
+        detail="/license/"+record["license_id"]
+        self.assertNotIn("Zgłoś zwrot",self.client.get(detail).text)
+        self.assertNotIn("Doładuj licencję",self.client.get(detail).text)
+        self.action(detail,action="revoke",license_id=record["license_id"],confirm="yes")
+        with self.assertRaises(ApiError):
+            self.service.balance(key)
+
     def test_topup_and_revoke(self):
         key=self.service.issue_key("sandbox",1)
         self.login()
@@ -249,7 +268,7 @@ class AdminTests(unittest.TestCase):
             self.assertEqual([tuple(r) for r in rows],[(2,"issued_key"),(0,"return_requested"),(0,"return_completed")])
         copy=snapshot(self.service.db,self.service.db.with_name("backup.sqlite3"))
         with sqlite3.connect(copy) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],3)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],4)
             self.assertEqual(db.execute("SELECT state FROM admin_returns WHERE license_id=?",(lid,)).fetchone()[0],"completed")
 
     def test_return_of_exhausted_or_manually_inactive_license(self):

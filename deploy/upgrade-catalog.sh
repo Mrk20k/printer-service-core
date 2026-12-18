@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Coordinated schema-2 -> schema-3 deployment for an existing API and local panel.
+# Coordinated schema-2/3 -> schema-4 deployment for an existing API and local panel.
 set -euo pipefail
 umask 077
 die() { echo "BŁĄD: $*" >&2; exit 1; }
@@ -19,8 +19,8 @@ check_db() {
 import sqlite3,sys
 from pathlib import Path
 with sqlite3.connect(Path(sys.argv[1]).resolve().as_uri()+"?mode=ro",uri=True) as db:
-    if db.execute("PRAGMA user_version").fetchone()[0] not in (2,3):
-        raise SystemExit("Wymagana istniejąca baza w schemacie 2 lub 3.")
+    if db.execute("PRAGMA user_version").fetchone()[0] not in (2,3,4):
+        raise SystemExit("Wymagana istniejąca baza w schemacie 2, 3 lub 4.")
     if db.execute("SELECT COUNT(*) FROM reservations WHERE state='held'").fetchone()[0]:
         raise SystemExit("Są nierozliczone operacje. Najpierw potwierdź lub rozpatrz je w panelu.")
 PY

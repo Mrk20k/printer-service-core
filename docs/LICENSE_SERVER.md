@@ -214,6 +214,8 @@ Nie ma publicznego endpointu administracyjnego. Lista kluczy nie ujawnia tokenu 
 | POST /v2/finalize | Odczyt mapy i ST2 po restarcie; sukces rozlicza, niepowodzenie pozostawia rezerwację |
 | POST /v2/operation | Podgląd stanu konkretnej operacji i rozliczenia |
 
+Od v0.12.0 klucz PSC-D obsługuje odczyt fizyczny przez te same endpointy prepare i report w trybie diagnostic; authorize, potwierdzenie resetu i wydanie poleceń zapisu są dla niego niedostępne. Zobacz [diagnostyka](DIAGNOSTICS.md).
+
 Wszystkie endpointy poza health przyjmują klucz w nagłówku Authorization Bearer. Do serwera nie są wysyłane adres IP drukarki ani SNMP community.
 
 - Transakcja SQLite `BEGIN IMMEDIATE`, warunek salda > 0 i unikatowy wpis rezerwacji blokują powtórne obciążenie i ujemne saldo.

@@ -20,8 +20,8 @@ runuser -u printer-license -- "$BASE/venv/bin/python" - "$DB" <<'PY'
 import sqlite3,sys
 from pathlib import Path
 with sqlite3.connect(Path(sys.argv[1]).resolve().as_uri()+"?mode=ro",uri=True) as db:
-    if db.execute("PRAGMA user_version").fetchone()[0] != 3:
-        raise SystemExit("Wymagana istniejąca baza licencji w schemacie 3.")
+    if db.execute("PRAGMA user_version").fetchone()[0] != 4:
+        raise SystemExit("Wymagana istniejąca baza licencji w schemacie 4.")
 PY
 # Online backup uses the established production procedure.
 systemctl start printer-license-backup.service
