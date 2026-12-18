@@ -70,7 +70,11 @@ class UsbD4Transport:
     @staticmethod
     def _devices():
         import logging
+        import sys
         logging.getLogger("reinkpy").setLevel(logging.WARNING)
+        if sys.platform == "win32":
+            from .usb_win import windows_usb_pipes
+            return windows_usb_pipes()
         try:
             from reinkpy.usb import UsbIO
             return [d for d in UsbIO.ifind() if d.dev.idVendor==0x04b8]
@@ -107,7 +111,7 @@ class UsbD4Transport:
             if stack is not None:
                 try:stack.close()
                 except Exception:pass
-            raise ServiceError("Nie udało się otworzyć kanału D4 drukarki.") from exc
+            raise ServiceError(f"Nie udało się otworzyć kanału D4 drukarki ({type(exc).__name__}).") from exc
 
     def exchange(self,frame):
         try:

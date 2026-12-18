@@ -147,8 +147,21 @@ test_report_not_attempted_does_not_spend (test_settlement.SettlementTests.test_r
 test_reserve_then_post_restart_settle (test_settlement.SettlementTests.test_reserve_then_post_restart_settle) ... ok
 test_unreported_release_waits_for_expiry (test_settlement.SettlementTests.test_unreported_release_waits_for_expiry) ... ok
 test_v1_migration_preserves_already_debited_balance (test_settlement.SettlementTests.test_v1_migration_preserves_already_debited_balance) ... ok
+test_claim_failure_disposes_without_attempting_transmission (test_windows_usb.WindowsUSBTests.test_claim_failure_disposes_without_attempting_transmission) ... ok
+test_exact_descriptor_and_ignores_print_and_scan (test_windows_usb.WindowsUSBTests.test_exact_descriptor_and_ignores_print_and_scan) ... ok
+test_read_only_plan_reaches_real_profile_through_d4 (test_windows_usb.WindowsUSBTests.test_read_only_plan_reaches_real_profile_through_d4) ... INFO   reinkpy.d4       Entering IEEE 1284.4 mode...
+INFO   reinkpy.d4       Exit OK
+ok
+test_real_d4_identity_status_and_exit_through_mock (test_windows_usb.WindowsUSBTests.test_real_d4_identity_status_and_exit_through_mock) ... INFO   reinkpy.d4       Entering IEEE 1284.4 mode...
+INFO   reinkpy.d4       Exit OK
+ok
+test_rejects_wrong_pid_wrong_class_missing_endpoints_ambiguous (test_windows_usb.WindowsUSBTests.test_rejects_wrong_pid_wrong_class_missing_endpoints_ambiguous) ... ok
+test_short_write_raises_without_retry (test_windows_usb.WindowsUSBTests.test_short_write_raises_without_retry) ... ok
+test_timeout_during_handshake_releases_interface (test_windows_usb.WindowsUSBTests.test_timeout_during_handshake_releases_interface) ... INFO   reinkpy.d4       Entering IEEE 1284.4 mode...
+ok
+test_windows_selects_new_backend (test_windows_usb.WindowsUSBTests.test_windows_selects_new_backend) ... ok
 
 ----------------------------------------------------------------------
-Ran 135 tests in 3.656s
+Ran 143 tests in 6.503s
 
 OK (skipped=1)
