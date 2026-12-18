@@ -1,6 +1,6 @@
-v0.9.0 — automated verification
+v0.9.1 — automated verification
 Command: PYTHONPATH=<PySide6 dependencies> QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
-Ran 154 tests in 11.519s
+Ran 154 tests in 11.268s
 OK (skipped=1: AF_UNIX unavailable in this execution environment)
 
 New coverage: automatic realized status only after all available credits are spent

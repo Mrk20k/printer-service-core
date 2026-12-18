@@ -42,7 +42,7 @@ def layout(title, page, content, csrf=None):
     if csrf is None:
         body = '<main class="login-wrap">'+content+'</main>'
     else:
-        nav = [("overview","/","Przegląd"),("licenses","/licenses","Licencje"),("operations","/operations","Operacje"),("complaints","/complaints","Reklamacje"),("reservations","/reservations","Rezerwacje resetów")]
+        nav = [("overview","/","Przegląd"),("licenses","/licenses","Licencje"),("operations","/operations","Operacje"),("complaints","/complaints","Reklamacje"),("reservations","/reservations","Nieudane resety")]
         links = "".join(f'<a href="{url}" class="{"selected" if page==key or page=="license" and key=="licenses" else ""}">{name}</a>' for key,url,name in nav)
         body = f'<aside><div class="brand"><div class="brand-mark">P</div><div>Printer Service<small>Panel administratora</small></div></div><nav>{links}</nav><div class="aside-bottom"><span class="local-dot"></span> Dostęp lokalny{form_start(csrf,"logout")}<button class="logout">Wyloguj</button></form></div></aside><main class="workspace"><header class="topbar"><span>Printer Pampers Reset</span><span class="local-tag">Administrator</span></header><div class="content">{content}</div></main>'
     return f'<!doctype html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{e(title)} — Printer Service</title><link rel="stylesheet" href="/style.css"><script defer src="/admin.js"></script></head><body>{body}</body></html>'
@@ -257,7 +257,7 @@ def render(service, page, csrf, query, *, license_id="", issued=None, message=""
                 ("kind","Typ",[("","Wszystkie"),("live","LIVE"),("sandbox","Sandbox")]),
                 ("state","Status reklamacji",[("","Wszystkie"),("pending","Niezrealizowana"),("completed","Zrealizowana")])],
                 "Zamówienie, etykieta, ID lub powód")+table(RETURN_HEAD,return_rows(rows[:PAGE_SIZE],csrf),"Brak zgłoszonych zwrotów.")+pagination("/complaints",query,p,len(rows)>PAGE_SIZE)+'</section>'
-            content += '<p class="muted">Nieudane lub przerwane resety? <a href="/reservations">Przejdź do rezerwacji resetów →</a></p>'
+            content += '<p class="muted">Nieudane lub przerwane resety? <a href="/reservations">Przejdź do nieudanych resetów →</a></p>'
         elif page in ("operations","reservations"):
             p = page_number(query)
             q,kind,state = query.get("q","")[:128].lower(),query.get("kind",""),query.get("state","")
@@ -270,8 +270,8 @@ def render(service, page, csrf, query, *, license_id="", issued=None, message=""
             elif state in ("held","settled","released","none"):
                 where.append("coalesce(r.state,'none')=?"); params.append(state)
             rows = db.execute(OP_SQL+" WHERE "+" AND ".join(where)+" ORDER BY o.created DESC,o.id LIMIT ? OFFSET ?",(*params,PAGE_SIZE+1,(p-1)*PAGE_SIZE)).fetchall()
-            content = heading("Rezerwacje resetów" if reservations else "Operacje",
-                              "Nierozliczone operacje resetowania. Zwrot użycia dopiero po sprawdzeniu wyniku." if reservations else "Historia prób resetowania i stan rozliczeń.")+prefix
+            content = heading("Nieudane resety" if reservations else "Operacje",
+                              "Nieudane lub jeszcze niepotwierdzone próby resetowania. Zwrot użycia dopiero po sprawdzeniu wyniku." if reservations else "Historia prób resetowania i stan rozliczeń.")+prefix
             opts = [("kind","Tryb",[("","Wszystkie"),("live","LIVE"),("sandbox","Sandbox")])]
             if not reservations:
                 opts.append(("state","Rozliczenie",[("","Wszystkie"),("held","Zarezerwowane"),("settled","Rozliczone"),("released","Zwrócone"),("none","Bez obciążenia")]))

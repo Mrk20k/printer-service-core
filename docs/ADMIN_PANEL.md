@@ -1,4 +1,4 @@
-# Lokalny panel administratora (0.9.0)
+# Lokalny panel administratora (0.9.1)
 
 Panel jest osobną aplikacją, nie częścią publicznego API klienta. Działa tylko na Ubuntu na adresie `http://127.0.0.1:8765`. Nie dodawać go do nginx ani przekierowywać portu 8765. Nie używać HTTP na adresie LAN. Dostęp do komputera Ubuntu nadal powinien być chroniony.
 
@@ -26,7 +26,7 @@ sudo journalctl -u printer-license-admin.service -n 50 --no-pager
 - Po wygenerowaniu kod jest widoczny **tylko w odpowiedzi na wystawienie**. Skopiuj go przed odświeżeniem strony. Baza przechowuje tylko skrót. W przypadku utraty kodu należy zweryfikować zamówienie, zdezaktywować stary kod i ręcznie wystawić nowy z odrębnym identyfikatorem zamówienia. Nie generuj kolejnego w ciemno.
 - **Operacje**: wyszukiwanie i historia prób, model i numer seryjny, tryb, wynik oraz stan rozliczenia.
 - **Reklamacje**: ręcznie rejestrowane zwroty licencji. W zakładce Licencje wybierz Szczegóły, następnie Zgłoś zwrot, podaj powód i potwierdź. Zgłoszenie otrzymuje status Niezrealizowana; po obsłużeniu zwrotu środków (np. w Allegro) wybierz Rozpatrz zwrot i potwierdź status Zrealizowana. Zwrot pieniędzy **nie jest wykonywany automatycznie** i panel nie łączy się z Allegro. Jeden zwrot na licencję; historia zakończonych zgłoszeń pozostaje dostępna.
-- **Rezerwacje resetów**: operacje z nierozliczoną rezerwacją. Najpierw zweryfikuj, czy reset został rzeczywiście wykonany, i dopiero później zdecyduj o zwrocie lub rozliczeniu. Panel wykorzystuje reguły istniejącego serwisu — nie zwalnia automatycznie rezerwacji i nie zwolni aktywnego planu LIVE przed raportem/wygaśnięciem. Dezaktywacja licencji nie usuwa jej historii ani rezerwacji.
+- **Nieudane resety**: próby resetowania nieudane lub jeszcze niepotwierdzone z nierozliczoną rezerwacją. Pełna historia prób (także już rozliczonych) pozostaje w Operacjach. Najpierw zweryfikuj, czy reset został rzeczywiście wykonany, i dopiero później zdecyduj o zwrocie lub rozliczeniu. Panel wykorzystuje reguły istniejącego serwisu — nie zwalnia automatycznie rezerwacji i nie zwolni aktywnego planu LIVE przed raportem/wygaśnięciem. Dezaktywacja licencji nie usuwa jej historii ani rezerwacji.
 - **Wyloguj** po zakończeniu pracy. Sesje wygasają po 30 minutach bezczynności lub po 8 godzinach; reset usługi unieważnia wszystkie sesje. Każdy formularz ma jednorazowy token; przy otwarciu wielu kart może być konieczne odświeżenie starego formularza.
 
 ### Statusy licencji i zwrotów

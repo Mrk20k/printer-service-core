@@ -132,7 +132,10 @@ class AdminTests(unittest.TestCase):
         a=self.service.authorize(lic["key"],{"operation_id":p["operation_id"],"confirm_serial":ident.serial,
              "absorber_serviced":True,"observed":[{"address":x["address"],"value":x["target"]^1} for x in p["steps"]]})
         self.login()
-        self.assertIn("allegro:REKLAMACJA",self.client.get("/reservations").text)
+        page=self.client.get("/reservations").text
+        self.assertIn("<h1>Nieudane resety</h1>",page)
+        self.assertNotIn("Rezerwacje resetów",page)
+        self.assertIn("allegro:REKLAMACJA",page)
         values={"action":"resolve","operation_id":a["operation_id"],"decision":"release","reason":"potwierdzony brak resetu","confirm":"yes"}
         r=self.action("/reservations",**values)
         self.assertIn("Plan może być jeszcze wykonywany",r.text)
