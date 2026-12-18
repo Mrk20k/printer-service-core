@@ -12,7 +12,7 @@ from printer_core.models import PrinterIdentity, ServiceError
 from printer_core.profiles import TomlProfiles, normalize
 from .common import ApiError, MAX_STEPS, safe_text
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 # Pin the previously tested L3160 profile rather than approving whatever a
 # future TOML revision happens to contain during an upgrade.
 LEGACY_L3160 = "9a9872d4ab15494a6b3905171037ddccac4f5947ff8f3558c449aed652de782e"

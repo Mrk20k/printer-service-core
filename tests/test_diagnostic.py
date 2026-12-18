@@ -181,13 +181,14 @@ class DiagnosticTests(unittest.TestCase):
         with self.s._tx() as c:
             c.execute("DELETE FROM ledger WHERE license_id=?",(self.lic["license_id"],))
             c.execute("DELETE FROM licenses WHERE id=?",(self.lic["license_id"],))
+            c.execute("DROP TABLE IF EXISTS diagnostic_failures")
             c.execute("ALTER TABLE licenses DROP COLUMN diagnostic")
             c.execute("PRAGMA user_version=3")
         old=snapshot(self.db,self.root/"old.sqlite3")
         self.assertEqual(verify(old),3)
         upgraded=LicenseService(self.db,allow_live=True)
         self.assertEqual(upgraded.balance(self.live),before)
-        self.assertEqual(verify(self.db),4)
+        self.assertEqual(verify(self.db),5)
         self.assertTrue(upgraded.issue_key("diagnostic",0)["key"].startswith("PSC-D-"))
         with upgraded._tx() as c:
             self.assertEqual(upgraded.catalog.view(c)[0][0]["model"],"L3160")

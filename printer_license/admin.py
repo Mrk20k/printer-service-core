@@ -218,6 +218,7 @@ def create_app(service, record, *, clock=time.monotonic):
     @app.get("/")
     @app.get("/licenses")
     @app.get("/printers")
+    @app.get("/diagnostics")
     @app.get("/operations")
     @app.get("/complaints")
     @app.get("/reservations")

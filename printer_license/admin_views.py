@@ -42,7 +42,7 @@ def layout(title, page, content, csrf=None):
     if csrf is None:
         body = '<main class="login-wrap">'+content+'</main>'
     else:
-        nav = [("overview","/","Przegląd"),("licenses","/licenses","Licencje"),("printers","/printers","Drukarki"),("operations","/operations","Operacje"),("complaints","/complaints","Reklamacje"),("reservations","/reservations","Nieudane resety")]
+        nav = [("overview","/","Przegląd"),("licenses","/licenses","Licencje"),("printers","/printers","Drukarki"),("diagnostics","/diagnostics","Diagnostyka"),("operations","/operations","Operacje"),("complaints","/complaints","Reklamacje"),("reservations","/reservations","Nieudane resety")]
         links = "".join(f'<a href="{url}" class="{"selected" if page==key or page=="license" and key=="licenses" else ""}">{name}</a>' for key,url,name in nav)
         body = f'<aside><div class="brand"><div class="brand-mark">P</div><div>Printer Service<small>Panel administratora</small></div></div><nav>{links}</nav><div class="aside-bottom"><span class="local-dot"></span> Dostęp lokalny{form_start(csrf,"logout")}<button class="logout">Wyloguj</button></form></div></aside><main class="workspace"><header class="topbar"><span>Printer Pampers Reset</span><span class="local-tag">Administrator</span></header><div class="content">{content}</div></main>'
     return f'<!doctype html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{e(title)} — Printer Service</title><link rel="stylesheet" href="/style.css"><script defer src="/admin.js"></script></head><body>{body}</body></html>'
@@ -246,6 +246,15 @@ def render(service, page, csrf, query, *, license_id="", issued=None, message=""
             content += '<section class="panel"><div class="section-head"><h2>Ostatnie operacje</h2><a href="/operations">Wszystkie operacje →</a></div>'+table(OP_HEAD,op_rows(recent,csrf),"Brak operacji.")+'</section>'
         elif page == "printers":
             content = printer_page(service, db, csrf, query, prefix)
+        elif page == "diagnostics":
+            p=page_number(query)
+            q=query.get("q","")[:128].lower()
+            rows=db.execute("SELECT * FROM diagnostic_failures WHERE instr(lower(id||' '||license_id||' '||payload),?)>0 OR ?='' "
+                            "ORDER BY created DESC,id LIMIT ? OFFSET ?",(q,q,PAGE_SIZE+1,(p-1)*PAGE_SIZE)).fetchall()
+            content=heading("Diagnostyka","Nieudane lub niepełne testy fizycznych drukarek. Raporty klienta są materiałem do analizy, nie dowodem poprawnego resetu.")+prefix
+            content+='<section class="panel">'+filters("/diagnostics",query,[],"Model, numer seryjny, etap lub ID")
+            content+=table(["Data","Licencja","Urządzenie","Połączenie","Wynik","Dane"],[diagnostic_row(row) for row in rows[:PAGE_SIZE]],"Brak raportów diagnostycznych.")
+            content+=pagination("/diagnostics",query,p,len(rows)>PAGE_SIZE)+'</section>'
         elif page == "licenses":
             p = page_number(query)
             q,kind,state = query.get("q","")[:128].lower(),query.get("kind",""),query.get("state","")
@@ -317,7 +326,7 @@ def render(service, page, csrf, query, *, license_id="", issued=None, message=""
                     content += '<section class="panel"><h2>Klucz diagnostyczny</h2><p>Tylko odczyt; nie ma użyć resetu i nie jest zamówieniem klienta.</p>'
                     if r["active"]:
                         content += form_start(csrf,"revoke",license_id=license_id)+'<label class="check"><input type="checkbox" name="confirm" value="yes" required> Zablokuj kolejne odczyty.</label><button class="danger">Dezaktywuj</button></form>'
-                    content += '</section>'
+                    content += f'<p><a href="/diagnostics?q={e(license_id)}">Raporty diagnostyczne tej licencji →</a></p></section>'
                 if r["active"] and not r["return_state"] and not r["pilot_license"] and r["kind"]!="diagnostic":
                     content += f'<div class="two"><section class="panel"><h2>Doładuj licencję</h2>{form_start(csrf,"topup",license_id=license_id)}<label>Dodatkowe użycia<input type="number" name="credits" min="1" max="100000" value="1" required></label><button class="primary">Dodaj użycia</button></form></section><section class="panel"><h2>Dezaktywuj licencję</h2>{form_start(csrf,"revoke",license_id=license_id)}<label class="check"><input type="checkbox" name="confirm" value="yes" required> Blokuj dalsze korzystanie z kodu. Istniejące rezerwacje pozostają do rozliczenia.</label><button class="danger">Dezaktywuj</button></form></section></div>'
                 content += '<section class="panel"><h2>Ostatnie operacje tej licencji</h2>'+table(OP_HEAD,op_rows(ops,csrf),"Nie wykonano operacji.")+'</section>'
@@ -405,3 +414,28 @@ def printer_page(service, db, csrf, query, prefix):
                         badge(r["state"],PILOT_LABELS[r["state"]]),date(r["created"]),date(r["completed"])]
                        for r in pilots],"Nie rozpoczęto testów fizycznych.")+'</section>')
     return content
+
+DIAGNOSTIC_STAGES = {"discovery":"Wyszukiwanie","transport_open":"Otwarcie połączenia",
+                     "identify":"Identyfikacja","prepare":"Pobranie presetu","plan":"Weryfikacja presetu",
+                     "eeprom_read":"Odczyt EEPROM","status":"Odczyt ST2","identity_recheck":"Ponowna identyfikacja",
+                     "report":"Weryfikacja na serwerze","result":"Wynik","transport_close":"Zamknięcie połączenia"}
+DIAGNOSTIC_REASONS = {"no_device":"Nie znaleziono drukarki","api_error":"Serwer odrzucił żądanie",
+                      "network_error":"Brak połączenia z API","transport_error":"Błąd połączenia z urządzeniem",
+                      "diagnostic_error":"Błąd diagnostyki","profile_not_tested":"Profil nieprzetestowany",
+                      "reset_unavailable":"Reset niedostępny","printer_error":"Błąd zgłoszony przez drukarkę",
+                      "serial_mismatch":"Niezgodny numer seryjny","invalid_st2":"Nieprawidłowy ST2","preset_rejected":"Preset odrzucony lub brak presetu"}
+
+def diagnostic_row(row):
+    body=json.loads(row["payload"])
+    device=body.get("device") or {}
+    identity=e(device["model"])+'<br><small>'+e(device["serial"])+'</small>' if device else "Nie rozpoznano"
+    stage=DIAGNOSTIC_STAGES.get(body["stage"],body["stage"])
+    reason=DIAGNOSTIC_REASONS.get(body["reason"],body["reason"])
+    if body["http_status"] is not None:
+        reason+=f' (HTTP {body["http_status"]})'
+    count=len(body["responses"])
+    summary=f'{count} odpowiedzi' if count else "Brak odpowiedzi do zapisu"
+    details=f'<details><summary>{e(summary)}</summary><pre class="diagnostic-raw">{e(json.dumps(body,ensure_ascii=False,indent=2))}</pre></details>'
+    return [date(row["created"]),license_link(row["license_id"]),identity,
+            e({"snmp":"Wi-Fi","usb":"USB","auto":"Automatyczne"}.get(body["transport"],body["transport"])),
+            e(stage)+'<br><small>'+e(reason)+'</small>',details]

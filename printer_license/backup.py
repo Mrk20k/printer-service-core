@@ -25,7 +25,7 @@ def verify(path):
         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise ServiceError("Kopia ma naruszoną spójność kluczy obcych.")
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (1, 2, 3, SCHEMA_VERSION):
+        if version not in (1, 2, 3, 4, SCHEMA_VERSION):
             raise ServiceError("Plik nie jest obsługiwaną bazą Printer License.")
         db.execute("SELECT id, credits FROM licenses LIMIT 1").fetchone()
         if version >= 3:
@@ -33,6 +33,8 @@ def verify(path):
                 db.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone()
         if version >= 4:
             db.execute('SELECT diagnostic FROM licenses LIMIT 1').fetchone()
+        if version >= 5:
+            db.execute("SELECT id,payload FROM diagnostic_failures LIMIT 1").fetchone()
         return version
 
 

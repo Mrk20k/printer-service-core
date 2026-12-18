@@ -38,7 +38,7 @@ Zaktualizuj źródła do v0.12.0. Zakończ wszystkie rozpoczęte resety, sprawd�
 sudo bash deploy/upgrade-catalog.sh
 ```
 
-Skrypt wymaga już zainstalowanego serwera i panelu, sprawdza brak nierozliczonych rezerwacji, zatrzymuje socket oraz obie aplikacje, zapisuje i weryfikuje pełną kopię SQLite (wypisuje jej ścieżkę), instaluje nowy serwer, migruje schemat 2 lub 3 → 4 i aktualizuje panel. Nie modyfikuje nginx, Cloudflare, certyfikatów, hasła panelu, flagi LIVE ani dotychczasowych sald. Nie wywołuje żadnego resetu drukarki. Podczas aktualizacji nie wydawaj licencji przez CLI. W razie błędu nie przywracaj automatycznie bazy — sprawdź usługę i zachowaj kopię oraz stan po migracji. Stare procesy nie obsługują schematu 4.
+Skrypt wymaga już zainstalowanego serwera i panelu, sprawdza brak nierozliczonych rezerwacji, zatrzymuje socket oraz obie aplikacje, zapisuje i weryfikuje pełną kopię SQLite (wypisuje jej ścieżkę), instaluje nowy serwer, migruje schemat 2, 3 lub 4 → 5 i aktualizuje panel. Nie modyfikuje nginx, Cloudflare, certyfikatów, hasła panelu, flagi LIVE ani dotychczasowych sald. Nie wywołuje żadnego resetu drukarki. Podczas aktualizacji nie wydawaj licencji przez CLI. W razie błędu nie przywracaj automatycznie bazy — sprawdź usługę i zachowaj kopię oraz stan po migracji. Stare procesy nie obsługują schematu 5.
 
 Po aktualizacji otwórz lokalny panel, sprawdź istniejące klucze i reklamacje oraz L3160. Zweryfikuj publiczne API:
 

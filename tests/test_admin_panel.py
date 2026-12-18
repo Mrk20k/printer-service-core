@@ -268,7 +268,7 @@ class AdminTests(unittest.TestCase):
             self.assertEqual([tuple(r) for r in rows],[(2,"issued_key"),(0,"return_requested"),(0,"return_completed")])
         copy=snapshot(self.service.db,self.service.db.with_name("backup.sqlite3"))
         with sqlite3.connect(copy) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],4)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],5)
             self.assertEqual(db.execute("SELECT state FROM admin_returns WHERE license_id=?",(lid,)).fetchone()[0],"completed")
 
     def test_return_of_exhausted_or_manually_inactive_license(self):

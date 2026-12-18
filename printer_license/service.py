@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from printer_core.models import ServiceError
 from printer_core.profiles import normalize
+from .diagnostic_trace import validate as validate_failure
 from .catalog import PrinterCatalog, SCHEMA_VERSION, migrate as migrate_catalog
 from printer_core.protocol import read_frame, write_frame
 from printer_core.status import decode_st2
@@ -83,7 +84,7 @@ class LicenseService:
         # Schema migration is serialized and atomic, including legacy accounting.
         with self._tx() as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, SCHEMA_VERSION):
+            if version not in (0, 1, 2, 3, 4, SCHEMA_VERSION):
                 raise ServiceError("Nieobsługiwana wersja bazy licencji.")
             if version < 2:
                 for statement in SCHEMA.split(";"):
@@ -102,7 +103,13 @@ class LicenseService:
                 # no reset credits. The DB constraint also prevents top-ups.
                 conn.execute("ALTER TABLE licenses ADD COLUMN diagnostic INTEGER NOT NULL DEFAULT 0 "
                              "CHECK(diagnostic IN (0,1) AND (diagnostic=0 OR (kind='live' AND credits=0)))")
-                conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            if version < 5:
+                conn.execute("CREATE TABLE diagnostic_failures (id TEXT PRIMARY KEY, "
+                             "license_id TEXT NOT NULL REFERENCES licenses(id), created INTEGER NOT NULL, "
+                             "payload TEXT NOT NULL)")
+                conn.execute("CREATE INDEX diagnostic_failures_license_created ON diagnostic_failures(license_id,created)")
+                conn.execute("CREATE INDEX diagnostic_failures_created ON diagnostic_failures(created)")
+            conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             conn.execute("CREATE INDEX IF NOT EXISTS operations_license_created ON operations(license_id,created)")
 
     def healthy(self):
@@ -110,6 +117,7 @@ class LicenseService:
             with contextlib.closing(self._connect()) as conn:
                 conn.execute("SELECT id,diagnostic FROM licenses LIMIT 1").fetchone()
                 conn.execute("SELECT model FROM printer_models LIMIT 1").fetchone()
+                conn.execute("SELECT id FROM diagnostic_failures LIMIT 1").fetchone()
                 return conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         except sqlite3.Error:
             return False
@@ -513,7 +521,33 @@ class LicenseService:
                     "printer_state":status["state"],"error_code":status["error_code"],
                     "credits_remaining":0,"debited":0,"reserved":0,"billing_state":"none"}
 
+    def _diagnostic_failure(self, key, body):
+        with self._tx() as conn:
+            lic=self._auth(conn,key)
+            if not lic["diagnostic"]:
+                raise ApiError(403,"Wymagany kod diagnostyczny.")
+            payload=validate_failure(body)
+            rid=body["report_id"]
+            previous=conn.execute("SELECT * FROM diagnostic_failures WHERE id=?",(rid,)).fetchone()
+            if previous:
+                if previous["license_id"]!=lic["id"] or previous["payload"]!=payload:
+                    raise ApiError(409,"Identyfikator raportu jest już zajęty.")
+                return {"report_id":rid,"stored":True}
+            if body["operation_id"] is not None:
+                op=self._op(conn,lic,body["operation_id"])
+                if op["mode"]!="diagnostic":
+                    raise ApiError(403,"Nie jest to operacja diagnostyczna.")
+            now=self._now()
+            if conn.execute("SELECT COUNT(*) FROM diagnostic_failures WHERE license_id=? AND created>?",
+                            (lic["id"],now-3600)).fetchone()[0]>=120:
+                raise ApiError(429,"Limit raportów diagnostycznych; spróbuj później.")
+            conn.execute("INSERT INTO diagnostic_failures(id,license_id,created,payload) VALUES(?,?,?,?)",
+                         (rid,lic["id"],now,payload))
+            return {"report_id":rid,"stored":True}
+
     def report(self, key, body):
+        if isinstance(body,dict) and body.get("state") == "diagnostic_failure":
+            return self._diagnostic_failure(key,body)
         if isinstance(body,dict) and body.get("state") == "diagnostic_read":
             return self._diagnostic_report(key,body)
         exact_fields(body, ("operation_id", "state", "verified_changes","observed"))

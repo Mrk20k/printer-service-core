@@ -4,7 +4,7 @@ Panel jest osobną aplikacją, nie częścią publicznego API klienta. Działa t
 
 ## Instalacja na już działającym serwerze
 
-Nowy panel wymaga schematu 4. Jeżeli aktualizujesz istniejący serwer z wersji 0.11.1 lub wcześniejszej, użyj najpierw [procedury migracji katalogu](PRINTER_CATALOG.md). Jeśli serwer jest już w schemacie 4, instalacja panelu:
+Nowy panel wymaga schematu 5. Jeżeli aktualizujesz istniejący serwer z wersji 0.12.1 lub wcześniejszej, użyj najpierw [procedury migracji katalogu](PRINTER_CATALOG.md). Jeśli serwer jest już w schemacie 5, instalacja panelu:
 
 ```bash
 sudo bash deploy/install-admin.sh
@@ -42,7 +42,7 @@ sudo journalctl -u printer-license-admin.service -n 50 --no-pager
 
 Po zgłoszeniu zwrotu panel blokuje nowe autoryzacje kodu, używając dotychczasowej flagi aktywności API. Kredyty i historia nie są usuwane, nie następuje zwrot użycia ani automatyczna wypłata pieniędzy. Już wydanych poleceń resetu nie można odwołać; ich raporty, weryfikacja i rezerwacje pozostają rozliczane oddzielnie. Zrealizowanie reklamacji nie odblokowuje kodu. Status zwrotu jest niezależny od liczby zużytych użyć.
 
-Przy aktualizacji panelu powstaje dodatkowa tabela `admin_returns` w istniejącej bazie SQLite. Od v0.12.0 wymagany jest schemat 4 serwera; migracja katalogu zachowuje istniejące licencje, kredyty i zwroty. Standardowa kopia SQLite obejmuje również zgłoszenia i ich statusy. Nie zmieniaj ręcznie flag licencji w bazie.
+Przy aktualizacji panelu powstaje dodatkowa tabela `admin_returns` w istniejącej bazie SQLite. Od v0.13.0 wymagany jest schemat 5 serwera; migracja katalogu zachowuje istniejące licencje, kredyty i zwroty. Standardowa kopia SQLite obejmuje również zgłoszenia i ich statusy. Nie zmieniaj ręcznie flag licencji w bazie.
 
 Zmiana hasła:
 
@@ -53,4 +53,6 @@ sudo systemctl restart printer-license-admin.service
 
 Panel ma jeden lokalny rachunek administratora; nie implementuje wieloużytkownikowych ról ani automatycznego pobierania zamówień z Allegro. Hasło jest haszowane przez scrypt, dostarczane procesowi w systemd LoadCredential. Brak publicznego nasłuchiwania jest kluczowy — panel nie jest przeznaczony do wystawienia na zewnątrz. Zabezpiecz komputer i istniejące kopie bazy. Polecenia CLI `sudo printer-license-admin ...` nadal działają.
 
-Aktualizacja ze schematu 2 lub 3: użyj procedury z [katalogu drukarek](PRINTER_CATALOG.md). Przy zgodnym schemacie pobierz nowszą wersję i uruchom ponownie instalator panelu. Dotychczasowe hasło zostaje zachowane. Usunięcie/wyłączenie tylko panelu: `sudo systemctl disable --now printer-license-admin.service` (baza i API pozostają nienaruszone).
+Aktualizacja ze schematu 2, 3 lub 4: użyj procedury z [katalogu drukarek](PRINTER_CATALOG.md). Przy zgodnym schemacie pobierz nowszą wersję i uruchom ponownie instalator panelu. Dotychczasowe hasło zostaje zachowane. Usunięcie/wyłączenie tylko panelu: `sudo systemctl disable --now printer-license-admin.service` (baza i API pozostają nienaruszone).
+
+Zakładka **Diagnostyka** (v0.13.0) pokazuje raporty nieudanych lub niepełnych odczytów PSC-D, niezależnie od historii resetów. Szczegóły: [diagnostyka](DIAGNOSTICS.md).

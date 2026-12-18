@@ -16,6 +16,7 @@ from printer_core.models import ServiceError
 from printer_core.profiles import normalize
 from .common import ApiError
 from .desktop import DesktopController, Settings
+from .diagnostic_trace import Trace, delivery_note
 from .discovery import Device, discover_usb, discover_wifi, preferred_device, scan_devices
 from .pending import Pending, PendingStore
 
@@ -237,7 +238,8 @@ class Window(QWidget):
         self.mode.addItem("Wybierz połączenie", None)
         self.mode.blockSignals(False)
         self.clear_devices()
-        self.status_text()
+        self.status_text("Kod diagnostyczny: wyniki nieudanych testów, numer seryjny i odpowiedzi drukarki "
+                         "będą wysłane do serwisu w celu analizy." if self.key.text().strip().startswith("PSC-D-") else "")
         self.sync()
 
     def start(self, message, job, completed):
@@ -346,10 +348,25 @@ class Window(QWidget):
             self.sync()
             return
 
+        diagnostic=self.diagnostic
+        settings=self.settings
         def job():
-            return scan_devices(mode, extra_ip=self.extra_ip, usb=discover_usb, wifi=discover_wifi)
+            trace=Trace(mode) if diagnostic else None
+            try:
+                result=scan_devices(mode,extra_ip=self.extra_ip,usb=discover_usb,wifi=discover_wifi,
+                                    **({"trace":trace} if diagnostic else {}))
+            except Exception as exc:
+                if diagnostic:
+                    delivery=self.controller.diagnostic_failure(settings,trace,exc)
+                    raise ServiceError(str(exc)+delivery_note(delivery)) from exc
+                raise
+            delivery=None
+            if diagnostic and not result.devices:
+                delivery=self.controller.diagnostic_failure(settings,trace,unavailable=result.unavailable)
+            return result,delivery
 
-        def done(result):
+        def done(data):
+            result,delivery=data
             devices = result.devices
             selected = preferred_device(devices, pending=self.pending)
             self.printers.blockSignals(True)
@@ -372,6 +389,8 @@ class Window(QWidget):
                            "i drukarka są w tej samej sieci Wi-Fi. Następnie kliknij Odśwież.")
                 if result.unavailable:
                     message += " Nie udało się sprawdzić: " + ", ".join(result.unavailable) + "."
+                if delivery:
+                    message+=delivery_note(delivery)
                 self.status_text(message, error=True)
         self.start("Wyszukiwanie drukarek…", job, done)
 
@@ -404,6 +423,8 @@ class Window(QWidget):
                     message = "Odczyt prawidłowy. Profil resetu dostępny — wymagany osobny klucz LIVE."
                 if result["printer_state"] != "idle" or result["error_code"]:
                     message += " Stan drukarki: " + result["printer_state"] + (", błąd " + result["error_code"] if result["error_code"] else "") + "."
+                if result.get("diagnostic_delivery"):
+                    message+=delivery_note(result["diagnostic_delivery"])
                 self.status_text(message + " Nie zmieniono pamięci drukarki.")
             def diagnostic_job():
                 return self.controller.diagnose(settings,expected_serial=device.identity.serial)

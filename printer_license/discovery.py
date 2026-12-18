@@ -97,7 +97,7 @@ def network_targets():
                          {name for name, info in psutil.net_if_stats().items() if info.isup})
 
 
-def _probe_wifi(ip):
+def _probe_wifi(ip, trace=None):
     try:
         transport = SnmpTransport(ip, os.getenv("PRINTER_SNMP_COMMUNITY", "public"), timeout=0.85)
         try:
@@ -105,25 +105,33 @@ def _probe_wifi(ip):
             if identity.manufacturer.strip().upper() == "EPSON" and identity.serial:
                 return Device("snmp", identity, ip=ip)
         finally:
+            if trace is not None:
+                raw=getattr(transport,"last_identity_response",None)
+                # The discovery OID can answer on other vendors' LAN equipment.
+                # Only keep evidence identifying itself as Epson.
+                if isinstance(raw,bytes) and b"EPSON" in raw.upper():
+                    trace.capture("identity",raw)
             transport.close()
     except (ServiceError, OSError, ValueError):
         return None
 
 
-def discover_wifi(*, extra_ip="", targets=None, probe=_probe_wifi):
+def discover_wifi(*, extra_ip="", targets=None, probe=_probe_wifi, trace=None):
     targets = list((network_targets() if targets is None else targets)[:MAX_TARGETS])
     if extra_ip:
         ip = IPv4Address(extra_ip)
         if not any(ip in n for n in PRIVATE):
             raise ServiceError("Adres ręczny musi należeć do prywatnej sieci lokalnej.")
         targets.insert(0, str(ip))
+    if trace is not None and probe is _probe_wifi:
+        probe=lambda ip: _probe_wifi(ip,trace)
     with ThreadPoolExecutor(max_workers=48) as pool:
         found = [device for device in pool.map(probe, dict.fromkeys(targets)) if device]
     # A printer can appear on two interfaces. Keep each distinct endpoint.
     return sorted(found, key=lambda d: (d.identity.model, d.ip))
 
 
-def discover_usb(*, transport_class=UsbD4Transport):
+def discover_usb(*, transport_class=UsbD4Transport, trace=None):
     """Only enumerate and identify existing working D4 interfaces; no driver installation."""
     found = []
     for index, _ in transport_class.list_devices():
@@ -137,11 +145,13 @@ def discover_usb(*, transport_class=UsbD4Transport):
             continue
         finally:
             if transport is not None:
+                if trace is not None:
+                    trace.capture("identity",getattr(transport,"last_identity_response",None))
                 transport.close()
     return sorted(found, key=lambda d: (d.identity.model, d.identity.serial))
 
 
-def scan_devices(mode, *, extra_ip="", usb=discover_usb, wifi=discover_wifi):
+def scan_devices(mode, *, extra_ip="", usb=discover_usb, wifi=discover_wifi, trace=None):
     """Bounded read-only discovery. One unavailable transport must not hide the other."""
     if mode == "sim":
         return ScanResult((Device("sim", PrinterIdentity("L3160", "SIMULATED-0001", "EPSON", "SIM")),))
@@ -150,12 +160,12 @@ def scan_devices(mode, *, extra_ip="", usb=discover_usb, wifi=discover_wifi):
     devices, unavailable = [], []
     if mode in ("auto", "usb"):
         try:
-            devices.extend(usb())
+            devices.extend(usb(**({"trace":trace} if trace is not None else {})))
         except (ServiceError, OSError, ValueError, ImportError):
             unavailable.append("USB")
     if mode in ("auto", "snmp"):
         try:
-            devices.extend(wifi(extra_ip=extra_ip))
+            devices.extend(wifi(extra_ip=extra_ip,**({"trace":trace} if trace is not None else {})))
         except (ServiceError, OSError, ValueError, ImportError):
             unavailable.append("Wi-Fi")
     return ScanResult(tuple(d for d in devices if d.identified), tuple(unavailable))
