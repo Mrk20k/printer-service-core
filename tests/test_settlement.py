@@ -141,6 +141,33 @@ class SettlementTests(unittest.TestCase):
             self.assertFalse(result["post_restart_verified"])
             self.assertEqual(self.balance(),(1,1,0))
 
+    def test_l3160_mixed_decimal_hex_serial_post_restart(self):
+        serial="TEST000025"
+        mixed=serial[:8].encode("ascii").hex()+serial[-2:]
+        ident=dataclasses.replace(self.ident,serial=mixed)
+        a=self.authorize(self.prepare(ident))
+        self.report(a)
+        for wrong in ("TEST000026","TEST010025"):
+            result=self.svc.finalize(self.key["key"],self.final_body(a,serial=wrong))
+            self.assertFalse(result["post_restart_verified"])
+            self.assertEqual(self.balance(),(1,1,0))
+        result=self.svc.finalize(self.key["key"],self.final_body(a,serial=serial))
+        self.assertTrue(result["post_restart_verified"])
+        self.assertEqual(self.balance(),(1,0,1))
+
+    def test_mixed_serial_mapping_is_l3160_specific_and_exact(self):
+        serial="TEST000025"
+        mixed=serial[:8].encode("ascii").hex()+serial[-2:]
+        match=self.svc._serial_matches
+        status={"serial_ascii":serial}
+        self.assertTrue(match(dataclasses.replace(self.ident,serial=mixed.upper()),status))
+        self.assertTrue(match(dataclasses.replace(self.ident,serial=serial.encode("ascii").hex()),status))
+        self.assertTrue(match(dataclasses.replace(self.ident,serial=serial),status))
+        self.assertFalse(match(dataclasses.replace(self.ident,model="L3150",serial=mixed),status))
+        self.assertFalse(match(dataclasses.replace(self.ident,serial=mixed[:-2]+"26"),status))
+        self.assertFalse(match(dataclasses.replace(self.ident,serial=mixed+"00"),status))
+        self.assertFalse(match(dataclasses.replace(self.ident,serial=mixed),{"serial_ascii":None}))
+
     def test_expired_verification_requires_new_session(self):
         a=self.authorize()
         self.report(a)

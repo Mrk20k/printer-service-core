@@ -585,9 +585,21 @@ class LicenseService:
         if serial == ident.serial:
             return True
         try:
-            return bytes.fromhex(ident.serial).decode("ascii")==serial
+            if bytes.fromhex(ident.serial).decode("ascii")==serial:
+                return True
         except (ValueError,UnicodeError):
-            return False
+            pass
+        # Observed on L3160: identify's SN is 18 hex characters, with
+        # the first eight ASCII characters hex-encoded and the last two
+        # decimal digits written literally. ST2 contains all ten ASCII
+        # characters. This is a model-specific representation, not a
+        # general prefix/suffix-only serial-number match.
+        if (normalize(ident.model) == "L3160" and ident.manufacturer.upper() == "EPSON"
+                and re.fullmatch(r"[A-Z0-9]{8}[0-9]{2}",serial)
+                and re.fullmatch(r"[0-9a-fA-F]{16}[0-9]{2}",ident.serial)):
+            expected = serial[:8].encode("ascii").hex() + serial[8:]
+            return ident.serial.lower() == expected
+        return False
 
     def finalize(self,key,body):
         exact_fields(body,("operation_id","verification_id","device","observed","st2_hex","restart_confirmed"))

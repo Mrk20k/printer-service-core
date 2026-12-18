@@ -1,4 +1,4 @@
-# Diagnostyka fizycznej drukarki bez resetu (v0.12.0)
+# Diagnostyka fizycznej drukarki bez resetu (v0.12.1)
 
 Kod diagnostyczny PSC-D umożliwia sprawdzenie komunikacji i odczytu pamięci resetu
 na fizycznej drukarce przez USB lub Wi-Fi. Nie jest kodem sprzedażowym,
@@ -50,6 +50,10 @@ zapełnienia absorbera. Poprawny odczyt nie jest dowodem możliwości
 zapisu ani gwarancją usunięcia blokady — w szczególności nie zmienia
 statusu „Dodana”/„Testowana” na „Przetestowana”. Profil bez odpowiedniej
 mapy lub wymagający przeglądu nie zostanie udostępniony nawet do odczytu.
+
+### Format numeru seryjnego L3160
+
+Od serwera v0.12.1 program rozpoznaje zaobserwowany na L3160 wariant SN: pierwsze osiem znaków ASCII kodowanych szesnastkowo, następnie dwie cyfry zapisane dosłownie; ST2 zwraca cały dziesięcioznakowy numer ASCII. Porównanie sprawdza wszystkie znaki i nie stosuje tej reguły do innych modeli. Brak lub inny numer nadal blokuje wynik diagnostyki i potwierdzenie resetu. Nie zmieniono kluczy, profili ani schematu bazy.
 
 ## Ograniczenia serwera
 

@@ -68,6 +68,21 @@ class DiagnosticTests(unittest.TestCase):
             self.assertEqual(c.execute("SELECT COUNT(*) FROM reservations").fetchone()[0],0)
         self.assertEqual(self.s.list_operations()[0]["mode"],"diagnostic")
 
+    def test_l3160_mixed_decimal_hex_serial_diagnostic(self):
+        # Synthetic serial with the same representation observed on an L3160.
+        serial = "TEST000025"
+        mixed = serial[:8].encode("ascii").hex() + serial[-2:]
+        p=self.prepare(replace(self.ident,serial=mixed))
+        body=self.report_body(p)
+        for incorrect in ("TEST000026","TEST000125","TEST00002", "TEST0000AA"):
+            with self.assertRaises(ApiError) as err:
+                self.s.report(self.key,{**body,"st2_hex":status_hex(incorrect)})
+            self.assertEqual(err.exception.status,409)
+        result=self.s.report(self.key,{**body,"st2_hex":status_hex(serial)})
+        self.assertTrue(result["profile_tested"])
+        self.assertTrue(result["reset_available"])
+        self.assertEqual(self.s.balance(self.key)["spent_credits"],0)
+
     def test_api_cannot_authorize_write_even_for_diagnostic_prepared_plan(self):
         with TestClient(create_app(self.s)) as http:
             headers={"Authorization":"Bearer "+self.key}
