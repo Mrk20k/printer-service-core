@@ -35,6 +35,10 @@ jobs:
           python -m venv .venv-build
           .\.venv-build\Scripts\python.exe -m pip install -r packaging/windows/requirements-build.txt
           if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed' }
+          .\.venv-build\Scripts\python.exe -m unittest discover -s tests -p test_usbprint.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'USBPRINT tests failed' }
+          .\.venv-build\Scripts\python.exe -m unittest discover -s tests -p test_qt_gui.py -q
+          if ($LASTEXITCODE -ne 0) { throw 'GUI tests failed' }
           .\.venv-build\Scripts\python.exe packaging/windows/build.py
           if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
       - name: Test silent installation and uninstall

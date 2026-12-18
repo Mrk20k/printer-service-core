@@ -24,6 +24,7 @@ class Settings:
     ca_file: str = ""
     model: str = "L3160"
     usb_index: int | None = None
+    usbprint_path: str = field(default="", repr=False)
 
 
 def plan_signature(plan):
@@ -57,6 +58,7 @@ class DesktopController:
         self.journal_dir = journal_dir
         self.api_factory = api_factory
         self.transport_factory = transport_factory or self._transport
+        self._native_transport = transport_factory is None
 
     def _api(self, settings):
         return self.api_factory(settings.server, settings.key,
@@ -64,16 +66,24 @@ class DesktopController:
                                 insecure_sandbox=settings.insecure_sandbox)
 
     @staticmethod
-    def _transport(settings):
+    def _transport(settings, trace=None):
         if settings.transport == "sim":
             # Every new sandbox test starts at the same synthetic state.
             return Simulator(settings.model, SandboxProfiles(), lab_mode=True)
         if settings.transport == "usb":
+            if settings.usbprint_path:
+                if not settings.key.startswith("PSC-D-"):
+                    raise ServiceError("USBPRINT jest dostępny wyłącznie w diagnostyce.")
+                from printer_core.usb_print import Interface, interfaces, UsbPrintTransport
+                interface = Interface.from_path(settings.usbprint_path)
+                if interface is None or not any(d.path.lower()==interface.path.lower() for d in interfaces()):
+                    raise ServiceError("USBPRINT: drukarka została odłączona. Odśwież listę.")
+                return UsbPrintTransport(interface, trace)
             return UsbD4Transport(settings.usb_index)
         return SnmpTransport(settings.ip, os.getenv("PRINTER_SNMP_COMMUNITY", "public"))
 
     @contextmanager
-    def _client(self, settings):
+    def _client(self, settings, trace=None):
         api = self._api(settings)
         # Only the server may approve a physical model/profile. The local
         # transport and the device identity must still pass all safety checks.
@@ -88,7 +98,10 @@ class DesktopController:
             raise ServiceError("Fizyczna drukarka wymaga HTTPS i klucza LIVE (PSC-L) lub diagnostycznego (PSC-D).")
         elif settings.transport == "snmp" and not settings.ip:
             raise ServiceError("Podaj lokalny adres IP drukarki.")
-        transport = self.transport_factory(settings)
+        if settings.usbprint_path and (settings.transport!="usb" or not settings.key.startswith("PSC-D-")):
+            raise ServiceError("USBPRINT jest dostępny wyłącznie w diagnostyce.")
+        transport = (self._transport(settings, trace) if self._native_transport and settings.usbprint_path
+                     else self.transport_factory(settings))
         try:
             yield LicensedClient(api, transport, JsonlJournal(self.journal_dir))
         finally:
@@ -112,11 +125,16 @@ class DesktopController:
         trace=Trace(settings.transport)
         trace.stage="transport_open"
         try:
-            with self._client(settings) as client:
+            with self._client(settings,trace=trace) as client:
                 entered=True
                 result=client.diagnose(settings.model,expected_serial=expected_serial,
-                                       transport_name=settings.transport)
+                                       transport_name=settings.transport,
+                                       **({"trace":trace,"defer_success_report":True} if settings.usbprint_path else {}))
                 trace.stage="transport_close"
+            reason=result.pop("_diagnostic_reason",None)
+            if reason:
+                trace.stage="result"
+                result["diagnostic_delivery"]=self.diagnostic_failure(settings,trace,reason=reason)
             return result
         except Exception as exc:
             if entered and trace.stage!="transport_close":
@@ -124,11 +142,11 @@ class DesktopController:
             delivery=self.diagnostic_failure(settings,trace,exc)
             raise ServiceError(str(exc)+delivery_note(delivery)) from exc
 
-    def diagnostic_failure(self, settings, trace, exc=None, *, unavailable=()):
+    def diagnostic_failure(self, settings, trace, exc=None, *, unavailable=(), reason=None):
         """Only for an authenticated diagnostic code; never sends reset commands."""
         if not settings.key.startswith("PSC-D-"):
             return "lost"
-        return Reporter(self._api(settings),self.journal_dir).record(trace.body(exc,unavailable=unavailable))
+        return Reporter(self._api(settings),self.journal_dir).record(trace.body(exc,unavailable=unavailable,reason=reason))
 
     def preview(self, settings, *, expected_serial=None):
         if settings.key.startswith("PSC-D-"):

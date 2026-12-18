@@ -19,6 +19,9 @@ TRANSPORTS = ("auto", "usb", "snmp", "unknown")
 MAX_SAMPLES = 68
 MAX_BYTES = 8000
 MAX_SAMPLE = 1024
+USBPRINT_STAGES = ("enumerate", "open", "ieee1284", "d4_enter", "d4_init", "channel_open",
+                   "identify", "status", "eeprom", "channel_close", "d4_exit")
+MAX_USBPRINT_EVENTS = 64
 KEY_PATTERN = re.compile(rb"PSC-[SLD]-[A-Za-z0-9_-]{43}")
 
 
@@ -50,6 +53,7 @@ class Trace:
         self.size = 0
         self.lock = Lock()
         self.omitted = 0
+        self.usbprint_events = []
 
     def identify(self, identity):
         try:
@@ -75,6 +79,16 @@ class Trace:
                                  "redacted":data != original})
             self.size += len(data)
 
+    def usbprint(self, stage, result, *, pid=None, mi=None, winerror=None):
+        # Only structured hardware metadata, never the device path, username,
+        # job data, driver installation path, or arbitrary error string.
+        with self.lock:
+            if len(self.usbprint_events) >= MAX_USBPRINT_EVENTS:
+                self.omitted=min(self.omitted+1, 1000000)
+                return
+            self.usbprint_events.append({"stage":stage,"result":result,"pid":pid,
+                                        "mi":mi,"winerror":winerror})
+
     def body(self, exc=None, *, unavailable=(), reason=None):
         code = ("no_device" if exc is None else
                 "api_error" if isinstance(exc, ApiError) else
@@ -89,17 +103,21 @@ class Trace:
                 code="invalid_st2"
             elif self.stage=="prepare" and exc.status==400:
                 code="preset_rejected"
-        return {"state":"diagnostic_failure", "report_id":self.id,
+        body = {"state":"diagnostic_failure", "report_id":self.id,
                 "operation_id":self.operation_id, "device":self.device,
                 "transport":self.transport, "stage":self.stage, "reason":reason or code,
                 "http_status":exc.status if isinstance(exc, ApiError) else None,
                 "client_version":__version__, "unavailable":list(unavailable),
                 "responses":list(self.samples), "omitted":self.omitted}
+        if self.usbprint_events:
+            body["usbprint_events"]=list(self.usbprint_events)
+        return body
 
 
 def validate(body):
-    exact_fields(body, ("state","report_id","operation_id","device","transport","stage","reason",
-                        "http_status","client_version","unavailable","responses","omitted"))
+    fields=("state","report_id","operation_id","device","transport","stage","reason",
+            "http_status","client_version","unavailable","responses","omitted")
+    exact_fields(body, fields+("usbprint_events",) if isinstance(body,dict) and "usbprint_events" in body else fields)
     hex_id(body["report_id"])
     if body["operation_id"] is not None:
         hex_id(body["operation_id"])
@@ -110,7 +128,7 @@ def validate(body):
             raise ApiError(400,"Nieprawidłowy raport niepowodzenia diagnostyki.")
     require(body["state"] == "diagnostic_failure" and body["transport"] in TRANSPORTS
             and body["stage"] in STAGES and body["reason"] in
-            ("no_device","api_error","network_error","transport_error","diagnostic_error","profile_not_tested","reset_unavailable","printer_error","serial_mismatch","invalid_st2","preset_rejected"))
+            ("no_device","api_error","network_error","transport_error","diagnostic_error","profile_not_tested","reset_unavailable","printer_error","serial_mismatch","invalid_st2","preset_rejected","usbprint_probe","usbprint_read"))
     status = body["http_status"]
     require(status is None or type(status) is int and 400 <= status <= 599)
     require(isinstance(body["client_version"],str) and
@@ -138,6 +156,17 @@ def validate(body):
         sample["redacted"]=sample["redacted"] or cleaned!=raw
         total += len(raw)
     require(total<=MAX_BYTES)
+    events=body.get("usbprint_events", [])
+    require(isinstance(events,list) and len(events)<=MAX_USBPRINT_EVENTS)
+    for event in events:
+        exact_fields(event, ("stage","result","pid","mi","winerror"))
+        require(event["stage"] in USBPRINT_STAGES and event["result"] in ("ok","error","unsupported"))
+        for key,width in (("pid",4),("mi",2)):
+            v=event[key]
+            require(v is None or isinstance(v,str) and re.fullmatch(r"[0-9A-F]{%d}" % width,v) is not None)
+        code=event["winerror"]
+        require(code is None or type(code) is int and 0<=code<=0xffffffff)
+    require(body["reason"] not in ("usbprint_probe","usbprint_read") or bool(events))
     encoded=canonical(body)
     require(not KEY_PATTERN.search(encoded.encode()))
     return encoded

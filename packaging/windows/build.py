@@ -100,7 +100,7 @@ def smoke(exe):
     subprocess.run([str(exe), "--self-test", str(result)], check=True,
                    timeout=45, env=env, cwd=BUILD)
     data = json.loads(result.read_text(encoding="utf-8"))
-    if data != {"version":version(),"qt":True,"usb_backend":True,"profile_data_bundled":False}:
+    if data != {"version":version(),"qt":True,"usb_backend":True,"profile_data_bundled":False,"usbprint_backend":True}:
         raise RuntimeError(f"Smoke failed: {data}")
     return data
 

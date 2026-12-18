@@ -251,7 +251,7 @@ def render(service, page, csrf, query, *, license_id="", issued=None, message=""
             q=query.get("q","")[:128].lower()
             rows=db.execute("SELECT * FROM diagnostic_failures WHERE instr(lower(id||' '||license_id||' '||payload),?)>0 OR ?='' "
                             "ORDER BY created DESC,id LIMIT ? OFFSET ?",(q,q,PAGE_SIZE+1,(p-1)*PAGE_SIZE)).fetchall()
-            content=heading("Diagnostyka","Nieudane lub niepełne testy fizycznych drukarek. Raporty klienta są materiałem do analizy, nie dowodem poprawnego resetu.")+prefix
+            content=heading("Diagnostyka","Nieudane lub niepełne testy oraz próby USBPRINT fizycznych drukarek. Raporty klienta są materiałem do analizy, nie dowodem poprawnego resetu.")+prefix
             content+='<section class="panel">'+filters("/diagnostics",query,[],"Model, numer seryjny, etap lub ID")
             content+=table(["Data","Licencja","Urządzenie","Połączenie","Wynik","Dane"],[diagnostic_row(row) for row in rows[:PAGE_SIZE]],"Brak raportów diagnostycznych.")
             content+=pagination("/diagnostics",query,p,len(rows)>PAGE_SIZE)+'</section>'
@@ -423,7 +423,8 @@ DIAGNOSTIC_REASONS = {"no_device":"Nie znaleziono drukarki","api_error":"Serwer 
                       "network_error":"Brak połączenia z API","transport_error":"Błąd połączenia z urządzeniem",
                       "diagnostic_error":"Błąd diagnostyki","profile_not_tested":"Profil nieprzetestowany",
                       "reset_unavailable":"Reset niedostępny","printer_error":"Błąd zgłoszony przez drukarkę",
-                      "serial_mismatch":"Niezgodny numer seryjny","invalid_st2":"Nieprawidłowy ST2","preset_rejected":"Preset odrzucony lub brak presetu"}
+                      "serial_mismatch":"Niezgodny numer seryjny","invalid_st2":"Nieprawidłowy ST2","preset_rejected":"Preset odrzucony lub brak presetu",
+                      "usbprint_probe":"Próba USBPRINT", "usbprint_read":"Odczyt USBPRINT potwierdzony"}
 
 def diagnostic_row(row):
     body=json.loads(row["payload"])
@@ -433,8 +434,15 @@ def diagnostic_row(row):
     reason=DIAGNOSTIC_REASONS.get(body["reason"],body["reason"])
     if body["http_status"] is not None:
         reason+=f' (HTTP {body["http_status"]})'
+    events=body.get("usbprint_events",[])
+    if events:
+        stage += " · USBPRINT"
+        last=events[-1]
+        reason += " · "+last["stage"]+" / "+last["result"]
     count=len(body["responses"])
     summary=f'{count} odpowiedzi' if count else "Brak odpowiedzi do zapisu"
+    if events:
+        summary += f" · {len(events)} etapów USBPRINT"
     details=f'<details><summary>{e(summary)}</summary><pre class="diagnostic-raw">{e(json.dumps(body,ensure_ascii=False,indent=2))}</pre></details>'
     return [date(row["created"]),license_link(row["license_id"]),identity,
             e({"snmp":"Wi-Fi","usb":"USB","auto":"Automatyczne"}.get(body["transport"],body["transport"])),

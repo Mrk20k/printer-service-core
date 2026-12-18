@@ -205,11 +205,12 @@ class LicensedClient:
             pass
         return None
 
-    def diagnose(self, expected_model, *, expected_serial=None, request_id=None, transport_name=None):
+    def diagnose(self, expected_model, *, expected_serial=None, request_id=None, transport_name=None, trace=None,
+                 defer_success_report=False):
         """Read only, capturing bounded printer evidence before parsing or API validation."""
         if self.transport.simulated or not self.api.secure or not self.api.key.startswith("PSC-D-"):
             raise ServiceError("Diagnostyka fizyczna wymaga HTTPS i klucza PSC-D.")
-        trace=Trace(transport_name or ("snmp" if isinstance(self.transport,SnmpTransport) else
+        trace=trace or Trace(transport_name or ("snmp" if isinstance(self.transport,SnmpTransport) else
                                       "usb" if isinstance(self.transport,UsbD4Transport) else "unknown"))
         reporter=Reporter(self.api,getattr(self.journal,"directory",None))
         reporter.flush()
@@ -264,10 +265,17 @@ class LicensedClient:
                     or result["billing_state"]!="none" or not isinstance(result["printer_state"],str)
                     or (result["error_code"] is not None and not re.fullmatch(r"[A-F0-9]{2}",str(result["error_code"])))):
                 raise ServiceError("Nieprawidłowy wynik diagnostyki.")
+            reason=None
             if not result["reset_available"] or result["printer_state"]=="error" or result["error_code"]:
                 reason=("profile_not_tested" if not result["profile_tested"] else
                         "reset_unavailable" if not result["reset_available"] else "printer_error")
-                result["diagnostic_delivery"]=reporter.record(trace.body(reason=reason))
+            elif trace.usbprint_events:
+                reason="usbprint_read"
+            if reason:
+                if defer_success_report:
+                    result["_diagnostic_reason"]=reason
+                else:
+                    result["diagnostic_delivery"]=reporter.record(trace.body(reason=reason))
             return result
         except Exception as exc:
             # A missing preset is not a reason to probe arbitrary EEPROM cells.
@@ -282,6 +290,8 @@ class LicensedClient:
 
     def confirm(self, expected_model, opid, *, restart_confirmed):
         """Read-only confirmation after manual restart; never writes EEPROM."""
+        if getattr(self.transport,"read_only",False):
+            raise ServiceError("Ten transport jest dostępny wyłącznie w diagnostyce.")
         if self.transport.simulated or not self.api.secure or getattr(self.api,"key","").startswith("PSC-D-"):
             raise ServiceError("Potwierdzenie restartu dotyczy fizycznej drukarki przez HTTPS.")
         if not restart_confirmed:
@@ -315,6 +325,8 @@ class LicensedClient:
 
     def reset(self, expected_model, *, apply=False, absorber_serviced=False, confirm_serial="",
               request_id=None, expected_serial=None, on_plan=lambda plan: None):
+        if getattr(self.transport,"read_only",False):
+            raise ServiceError("Ten transport jest dostępny wyłącznie w diagnostyce.")
         if getattr(self.api,"key","").startswith("PSC-D-"):
             raise ServiceError("Kod diagnostyczny nie zezwala na reset. Użyj diagnostyki.")
         ident = self._identity(expected_model)

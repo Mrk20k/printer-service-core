@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv4Network, ip_interface
 import os
 import socket
+import sys
 
 from printer_core.models import PrinterIdentity, ServiceError
 from printer_core.profiles import normalize
@@ -22,6 +23,7 @@ class Device:
     identity: PrinterIdentity
     ip: str = ""
     usb_index: int | None = None
+    usbprint_path: str = ""  # local-only, diagnostic-only locator
 
     @property
     def label(self):
@@ -37,7 +39,7 @@ class Device:
 
     @property
     def connection_label(self):
-        return {"usb": "USB", "snmp": "Wi-Fi", "sim": "Symulator"}[self.transport]
+        return "USBPRINT (test)" if self.usbprint_path else {"usb": "USB", "snmp": "Wi-Fi", "sim": "Symulator"}[self.transport]
 
 
 @dataclass(frozen=True)
@@ -61,7 +63,7 @@ def preferred_device(devices, *, pending=None):
                    d.identity.serial) for d in candidates}
     if len(identities) != 1:
         return None
-    return min(candidates, key=lambda d: (d.transport != "usb", d.ip, d.usb_index or 0))
+    return min(candidates, key=lambda d: (d.transport != "usb", bool(d.usbprint_path), d.ip, d.usb_index or 0))
 
 
 def local_targets(addresses, active):
@@ -131,10 +133,48 @@ def discover_wifi(*, extra_ip="", targets=None, probe=_probe_wifi, trace=None):
     return sorted(found, key=lambda d: (d.identity.model, d.ip))
 
 
+def discover_usbprint(trace, *, enumerate_interfaces=None, transport_class=None):
+    """Called only for PSC-D discovery. Preserve failures, including failed D4 open."""
+    from printer_core.usb_print import interfaces, UsbPrintTransport, _event
+    found = []
+    try:
+        candidates = (enumerate_interfaces or interfaces)()
+        _event(trace,None,"enumerate","ok")
+    except (ServiceError, OSError, ValueError) as exc:
+        _event(trace,None,"enumerate","error",exc)
+        return found
+    for interface in candidates:
+        transport = None
+        try:
+            transport = (transport_class or UsbPrintTransport)(interface, trace)
+            identity = transport.identify()
+            if identity.manufacturer.upper() == "EPSON" and identity.serial:
+                trace.identify(identity)
+                found.append(Device("usb", identity, usbprint_path=interface.path))
+        except (ServiceError, OSError, ValueError, UnicodeError):
+            continue
+        finally:
+            if transport is not None:
+                try:
+                    transport.close()
+                except (ServiceError,OSError,ValueError):
+                    # Closing failed: do not present this session as usable.
+                    found = [d for d in found if d.usbprint_path != interface.path]
+    return found
+
+
 def discover_usb(*, transport_class=UsbD4Transport, trace=None):
     """Only enumerate and identify existing working D4 interfaces; no driver installation."""
     found = []
-    for index, _ in transport_class.list_devices():
+    try:
+        listed = transport_class.list_devices()
+    except (ServiceError,OSError,ValueError,ImportError):
+        # The libusb backend must not hide an independently usable USBPRINT
+        # interface. Preserve the previous behavior for ordinary LIVE scans.
+        if trace is None or sys.platform != "win32":
+            raise
+        listed = ()
+    for index, _ in listed:
         transport = None
         try:
             transport = transport_class(index)
@@ -147,7 +187,12 @@ def discover_usb(*, transport_class=UsbD4Transport, trace=None):
             if transport is not None:
                 if trace is not None:
                     trace.capture("identity",getattr(transport,"last_identity_response",None))
-                transport.close()
+                try:
+                    transport.close()
+                except (ServiceError,OSError,ValueError):
+                    found = [d for d in found if d.usb_index != index]
+    if trace is not None and sys.platform == "win32":
+        found.extend(discover_usbprint(trace))
     return sorted(found, key=lambda d: (d.identity.model, d.identity.serial))
 
 

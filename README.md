@@ -1,4 +1,4 @@
-# Printer Service Core — v0.14.0
+# Printer Service Core — v0.15.0
 
 Prototyp silnika serwisowego Epson z trybem laboratoryjnym. Nie wymaga serwera WIC, nie modyfikuje WIC i nie wykorzystuje jego kodu ani danych. Wersja źródłowa Python 3.11+ (testowana offline na Python 3.12). Projekt zawiera oryginalną bazę i transport D4 ReInkPy na licencji AGPL-3.0-or-later; patrz LICENSE i UPSTREAM.md. Jest to wersja developerska, a nie gotowy produkt zamknięty lub certyfikowane narzędzie serwisowe.
 
@@ -213,3 +213,27 @@ Panel webowy na Ubuntu (osobna usługa, dostęp tylko z localhost): [instrukcja 
 ## Instalator Windows i strona pobierania
 
 [Instrukcja budowania testowej wersji i wdrożenia strony PaperReset z Turnstile](docs/WINDOWS_RELEASE.md).
+
+### Windows USBPRINT – eksperymentalna diagnostyka (0.15.0)
+
+USBPRINT to natywny sterownik drukowania Windows, odrębny od zweryfikowanego
+EPSON Utility/WinUSB. Klucz PSC-D uruchamia również wykrywanie obecnych
+interfejsów USBPRINT Epson i odczyt identyfikatora IEEE1284. D4 testujemy
+wyłącznie dla zaobserwowanego PID 0885 / modelu SX235W; inne PID są raportowane
+bez prób D4. Nazwa „Epson Stylus SX235” jest mapowana na SX235W tylko w tym
+diagnostycznym transporcie. Jeżeli odpowiedź di nie zawiera SN, program wymaga
+numeru seryjnego z ST2 tej samej sesji; ścieżka USB nie zastępuje numeru.
+
+Transport nie przyjmuje poleceń zapisu EEPROM, nie instaluje ani nie zmienia
+sterowników, nie zużywa kredytów i nie weryfikuje modelu do sprzedaży. Nie należy
+uruchamiać diagnostyki podczas drukowania lub działania innych narzędzi Epson.
+W razie problemu z zakończeniem D4 zamknij aplikację i normalnie uruchom drukarkę
+ponownie przed kolejną próbą. D4 przez USBPRINT nie został jeszcze potwierdzony
+na fizycznym SX235W (potwierdzono tylko otwarcie i standardowy odczyt IEEE1284).
+
+Raporty w panelu Diagnostyka zawierają ograniczoną listę etapów USBPRINT,
+PID, MI, kod błędu Windows (gdy dostępny) i odpowiedzi serwisowe. Nie wysyłają
+pełnej ścieżki urządzenia ani surowych danych kolejki wydruku. Raporty v0.14
+pozostają zgodne. Przed testem z klientem 0.15.0 należy zaktualizować serwer i
+panel: istniejący skrypt `sudo bash deploy/upgrade-catalog.sh` (schemat 5 bez
+nowej migracji, kopia bazy i kontrola nierozliczonych operacji).

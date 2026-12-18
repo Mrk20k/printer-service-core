@@ -10,7 +10,7 @@ a = Analysis(
     pathex=[str(root)],
     binaries=collect_dynamic_libs("libusb_package"),
     datas=[],
-    hiddenimports=collect_submodules("usb.backend") + ["libusb_package", "printer_core.usb_win"],
+    hiddenimports=collect_submodules("usb.backend") + ["libusb_package", "printer_core.usb_win", "printer_core.usb_print"],
     hookspath=[],
     excludes=["printer_license.service", "printer_license.api", "printer_license.admin",
               "printer_license.admin_views", "printer_license.admin_returns", "printer_license.backup",

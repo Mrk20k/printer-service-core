@@ -19,6 +19,7 @@ def self_test(output):
     import libusb_package
     import psutil
     from printer_core import __version__
+    from printer_core.usb_print import interfaces
     from printer_license.gui import Window
     from printer_license.desktop import DesktopController
     from printer_license.pending import PendingStore
@@ -34,9 +35,11 @@ def self_test(output):
     window = Window(DesktopController(path), PendingStore(path), SERVER)
     assert window.reset.isEnabled() is False
     assert psutil.net_if_addrs() is not None
+    # Native enumeration only, never open a printer during smoke.
+    assert isinstance(interfaces(),tuple)
     window.close()
     Path(output).write_text(json.dumps({"version": __version__, "qt": True, "usb_backend": True,
-                                       "profile_data_bundled": False}), encoding="utf-8")
+                                       "profile_data_bundled": False, "usbprint_backend": True}), encoding="utf-8")
     app.quit()
 
 

@@ -196,7 +196,7 @@ class Window(QWidget):
         if not isinstance(device, Device) or not self.settings:
             return None
         return replace(self.settings, transport=device.transport, ip=device.ip,
-                       usb_index=device.usb_index, model=normalize(device.identity.model))
+                       usb_index=device.usb_index, usbprint_path=device.usbprint_path, model=normalize(device.identity.model))
 
     def sync(self):
         loaded = self.settings is not None
@@ -361,12 +361,14 @@ class Window(QWidget):
                     raise ServiceError(str(exc)+delivery_note(delivery)) from exc
                 raise
             delivery=None
-            if diagnostic and not result.devices:
-                delivery=self.controller.diagnostic_failure(settings,trace,unavailable=result.unavailable)
-            return result,delivery
+            detected = bool(trace and any(event["pid"] is not None for event in trace.usbprint_events))
+            if diagnostic and (not result.devices or detected):
+                delivery=self.controller.diagnostic_failure(settings,trace,unavailable=result.unavailable,
+                    **({"reason":"usbprint_probe"} if result.devices and detected else {}))
+            return result,delivery,detected
 
         def done(data):
-            result,delivery=data
+            result,delivery,detected=data
             devices = result.devices
             selected = preferred_device(devices, pending=self.pending)
             self.printers.blockSignals(True)
@@ -387,6 +389,9 @@ class Window(QWidget):
             else:
                 message = ("Nie znaleziono drukarki. Podłącz ją kablem USB lub upewnij się, że komputer "
                            "i drukarka są w tej samej sieci Wi-Fi. Następnie kliknij Odśwież.")
+                if detected:
+                    message = ("Wykryto interfejs USBPRINT Epson, lecz nie potwierdzono sesji serwisowej D4. "
+                               "Zamknij inne narzędzia Epson, sprawdź połączenie i kliknij Odśwież.")
                 if result.unavailable:
                     message += " Nie udało się sprawdzić: " + ", ".join(result.unavailable) + "."
                 if delivery:
@@ -425,6 +430,8 @@ class Window(QWidget):
                     message += " Stan drukarki: " + result["printer_state"] + (", błąd " + result["error_code"] if result["error_code"] else "") + "."
                 if result.get("diagnostic_delivery"):
                     message+=delivery_note(result["diagnostic_delivery"])
+                if settings.usbprint_path:
+                    message = "USBPRINT (test): " + message + " Reset przez ten transport jest wyłączony."
                 self.status_text(message + " Nie zmieniono pamięci drukarki.")
             def diagnostic_job():
                 return self.controller.diagnose(settings,expected_serial=device.identity.serial)
