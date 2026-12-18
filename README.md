@@ -1,6 +1,39 @@
-# Printer Service Core — v0.6.0
+# Printer Service Core — v0.8.0
 
 Prototyp silnika serwisowego Epson z trybem laboratoryjnym. Nie wymaga serwera WIC, nie modyfikuje WIC i nie wykorzystuje jego kodu ani danych. Wersja źródłowa Python 3.11+ (testowana offline na Python 3.12). Projekt zawiera oryginalną bazę i transport D4 ReInkPy na licencji AGPL-3.0-or-later; patrz LICENSE i UPSTREAM.md. Jest to wersja developerska, a nie gotowy produkt zamknięty lub certyfikowane narzędzie serwisowe.
+
+## USB na Windows (od v0.7.1)
+
+Na fizycznej L3160 potwierdzono identyfikację przez istniejący sterownik
+Microsoft WinUSB (EPSON Utility, MI_02) oraz poprawne zamknięcie kanału D4.
+Nowy adapter wykorzystuje PyUSB z jawnie ładowanym backendem `libusb-package`;
+nie wymaga Zadig, nie zmienia sterowników, konfiguracji USB ani interfejsu
+drukowania. Rozpoznaje wyłącznie pasujący deskryptor 04B8:1157, sprawdzony
+interfejs serwisowy i jego dwa endpointy bulk. Tożsamość modelu i urządzenia
+jest ponownie weryfikowana przez istniejący silnik. Inne modele/deskryptory
+nie są automatycznie dopuszczane przez ten adapter.
+
+Najpierw wykonaj test bez zapisu:
+
+    py -3 -m pip install -e ".[usb]"
+    py -3 -m printer_core usb-list
+    py -3 -m printer_core identify --transport usb
+    py -3 -m printer_core status --transport usb --model L3160 --decoded
+    py -3 -m printer_core plan --transport usb --model L3160
+
+Na Windows powyższe sprawdza istniejący EPSON Utility. Jeśli urządzeń jest kilka, podaj
+`--usb-index` zgodnie z listą. Fizyczna identyfikacja została potwierdzona
+odrębnym skryptem diagnostycznym; odczyt mapy i licencjonowany zapis przez USB
+pozostają do potwierdzenia na sprzęcie. Kod nie zmienia API serwera v2; Ubuntu
+z v0.7.0 nie wymaga aktualizacji na potrzeby testu USB. Na Linuxie zachowano
+dotychczasową ścieżkę ReInkPy/PyUSB.
+
+## Wdrożenie serwera Linux (od v0.7.0)
+
+[Instrukcja wdrożenia serwera](docs/PRODUCTION_SERVER.md): systemd, nginx,
+prywatny socket, LAN HTTPS, ścieżka do publicznego certyfikatu, lokalna
+administracja i zweryfikowane kopie zapasowe. API v2 pozostaje bez zmian.
+Przed publiczną sprzedażą wymagane są testy na docelowej maszynie.
 
 ## Serwer licencyjny (od v0.4.0)
 
@@ -21,7 +54,7 @@ Wstaw IP własnego serwera zamiast 127.0.0.1. Na Windows użyj `py -3` zamiast `
 
 **Fizyczne urządzenie:** serwer HTTPS z włączonym live, zaufany certyfikat, klucz PSC-L. Opcjonalnie wskaż plik CA flagą `--ca-file`. Wybierz USB lub Wi-Fi; wyszukiwanie i sprawdzanie dostępności odbywa się w tle. Obsługiwany profil live: L3160. Przycisk Zresetuj pozostaje zablokowany bez dostępnych użyć, zgodnego modelu i poprawnego odczytu. Przed zapisem potwierdź faktyczną wymianę absorbera w ostrzeżeniu. Odczyt planu i ponowne sprawdzenie tożsamości przed zapisem odbywają się bez dodatkowych ekranów.
 
-Wi-Fi wyszukuje przez standardowe zapytanie identyfikacyjne SNMP (bez zapisu), na maksymalnie trzech aktywnych bezpośrednio podłączonych podsieciach prywatnych, każda ograniczona do /24. Poszerzone sieci, izolacja klientów Wi-Fi, wyłączony SNMP lub nietypowe sterowniki mogą uniemożliwić wykrycie. Opcjonalny argument diagnostyczny `--printer-ip` dodaje jawnie wskazany lokalny prywatny adres do wyszukania. USB wymaga dostępnego interfejsu D4 przez PyUSB/libusb; w systemie Windows standardowy sterownik USBPRINT może być niezgodny. Aplikacja nie instaluje i nie podmienia sterowników. Fizyczne USB i automatyczne wyszukiwanie w docelowej sieci pozostają do sprawdzenia.
+Wi-Fi wyszukuje przez standardowe zapytanie identyfikacyjne SNMP (bez zapisu), na maksymalnie trzech aktywnych bezpośrednio podłączonych podsieciach prywatnych, każda ograniczona do /24. Poszerzone sieci, izolacja klientów Wi-Fi, wyłączony SNMP lub nietypowe sterowniki mogą uniemożliwić wykrycie. Opcjonalny argument diagnostyczny `--printer-ip` dodaje jawnie wskazany lokalny prywatny adres do wyszukania. USB na Windows korzysta z istniejącego EPSON Utility (WinUSB) dla sprawdzonego deskryptora L3160; nie z portu USBPRINT. Aplikacja nie instaluje i nie podmienia sterowników. Identyfikację D4 na fizycznej drukarce potwierdzono; odczyt kompletnej mapy, zapis i automatyczne wyszukiwanie wymagają testu.
 
 Po zakończeniu zapisu na sprzęcie uruchom drukarkę ponownie i kliknij **Sprawdź po restarcie**. Rozliczenie użycia pozostaje po stronie serwera. Lokalny marker oczekującej operacji zapisany w `journals/` pomaga wznowić sprawdzenie po ponownym uruchomieniu aplikacji i ponownym wczytaniu klucza. Klucz nie jest zapisywany. Nie ponawiaj zapisu w razie niepotwierdzonej operacji; rezerwację w niejednoznacznym przypadku rozpatruje administrator.
 
@@ -37,7 +70,7 @@ Testy okna Qt: `python -m unittest discover -s tests -v` po instalacji dodatku G
 - Dla rodziny L3250 / ET-2812 i powiązanych modeli zapis na żywym sprzęcie jest **zablokowany**, ponieważ istnieją wersje firmware wymagające dodatkowej procedury zakończenia resetu, której ReInkPy z tego archiwum nie zawiera. Symulator może testować same mapy liczników. Nie zdejmuj zabezpieczenia bez weryfikacji procedury i konkretnego firmware.
 - Po potwierdzeniu każdego zapisu silnik wykonuje odczyt zwrotny. Wynik `memory_verified` oznacza wyłącznie zgodność pamięci. Po restarcie sprawdź stan drukarki. Nie oznacza to potwierdzonego odblokowania.
 - Zapis w EEPROM nie jest transakcją atomową. Dziennik JSONL zachowuje wartości przed zapisem i rejestruje zamiary. Po błędzie silnik przerywa; nie ponawia zapisów ani nie przywraca pamięci w ciemno. Odzyskiwanie z kopii jest odrębną, jawną operacją; nie uruchamia się automatycznie po błędzie. Przywracanie na sprzęcie jest eksperymentalne i ograniczone do L3160.
-- Nie modyfikuj sterowników drukarki na potrzeby testu bez świadomości skutków. USB wykorzystuje dołączony transport D4 ReInkPy przez PyUSB/libusb, **nie** natywny Windows USBPRINT. SNMP działa na jawnie wskazanym lokalnym IPv4 i może być wyłączone w firmware. SNMPv1 nie szyfruje komunikacji: używaj wyłącznie zaufanej sieci lokalnej.
+- Nie modyfikuj sterowników drukarki na potrzeby testu bez świadomości skutków. USB wykorzystuje dołączony transport D4 ReInkPy przez PyUSB/libusb (na Windows istniejący WinUSB EPSON Utility, nie USBPRINT). SNMP działa na jawnie wskazanym lokalnym IPv4 i może być wyłączone w firmware. SNMPv1 nie szyfruje komunikacji: używaj wyłącznie zaufanej sieci lokalnej.
 - Numer seryjny i stan pamięci w lokalnych dziennikach są danymi urządzenia; chroń katalog przed dostępem osób nieuprawnionych. Klient licencyjny przesyła do serwera tożsamość urządzenia i dane niezbędne do autoryzacji oraz weryfikacji; LIVE wymaga HTTPS.
 
 ## Uruchomienie (Windows PowerShell lub CMD)
@@ -117,9 +150,9 @@ USB (opcjonalna zależność `pyusb`, wymagany działający backend libusb oraz 
     python -m pip install ".[usb]"
     python -m printer_core usb-list
     python -m printer_core identify --transport usb --usb-index 0
-    python -m printer_core plan --transport usb --usb-index 0 --model L3150
+    python -m printer_core plan --transport usb --usb-index 0 --model L3160
 
-Jeśli interfejs jest niedostępny, nie wymieniaj sterownika bez potrzeby. Skorzystaj z SNMP, jeżeli model i firmware obsługują polecenia EEPROM w sieci, lub przygotuj dedykowany adapter USBPRINT na Windows.
+Jeśli interfejs jest niedostępny, nie wymieniaj sterownika bez potrzeby. Skorzystaj z SNMP, jeżeli model i firmware obsługują polecenia EEPROM w sieci, lub zweryfikuj interfejs EPSON Utility w Menedżerze urządzeń.
 
 Dopiero po potwierdzeniu rozpoznania urządzenia, odczytu profilu, prawidłowej procedury danego firmware oraz fizycznej obsługi absorbera można rozważyć zapis. Polecenie `reset` bez `--apply` pozostaje odczytem. Do realnego zapisu wymagane są jednocześnie `--apply --absorber-serviced --confirm-serial` i rzeczywisty, wykryty numer seryjny; nie zastępuj go wartością symulatora. Brak serialu z drukarki oznacza, że operacja jest blokowana. W razie niepowodzenia nie próbuj kolejnego resetu w ciemno.
 
@@ -166,3 +199,7 @@ Wersja 0.4.0 zawiera odrębny licencjonowany przepływ z generatorem komend na s
 `tests/test_core.py` sprawdza m.in. porównanie ramek z opublikowaną dokumentacją EPSON-CTRL, symulowane zapisy dla sześciu modeli, ochronę przed wyborem innego modelu, brak zapisu bez potwierdzenia, błąd odczytu, ignorowany zapis, awarię łącza, walidację odpowiedzi SNMP, blokadę niezweryfikowanej procedury końcowej i test rozszerzalności profilu.
 
 `tests/test_lab.py` sprawdza pełny cykl L3160, brak połączenia ze sprzętem w trybie syntetycznym, integralność kopii, odrzucanie niezgodnych tożsamości i profili, przerwany zapis, blokady przywracania i dekoder ST2.
+
+## Lokalny panel administratora
+
+Panel webowy na Ubuntu (osobna usługa, dostęp tylko z localhost): [instrukcja instalacji i obsługi](docs/ADMIN_PANEL.md).

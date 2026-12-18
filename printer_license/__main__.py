@@ -3,10 +3,33 @@
 from argparse import ArgumentParser
 import json
 import os
+from pathlib import Path
+import socket
 import sys
 
 from printer_core.models import ServiceError
 from .service import LicenseService
+
+
+def validate_systemd_socket(expected_path="/run/printer-license.sock", fd=3):
+    """Never allow LIVE through a plain TCP listener or an arbitrary inherited fd."""
+    if sys.platform != "linux" or os.getenv("LISTEN_PID") != str(os.getpid()) or os.getenv("LISTEN_FDS") != "1":
+        raise ServiceError("Wymagane dokładnie jedno gniazdo przekazane przez systemd.")
+    try:
+        # socket(fileno) discovers the actual family; duplicate to avoid closing fd 3.
+        with socket.socket(fileno=os.dup(fd)) as listener:
+            if (listener.family != socket.AF_UNIX or listener.type != socket.SOCK_STREAM
+                    or not listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)):
+                raise ServiceError("API musi otrzymać nasłuchujące prywatne gniazdo AF_UNIX.")
+            address = listener.getsockname()
+            if address != expected_path:
+                raise ServiceError("Nieoczekiwana ścieżka gniazda systemd.")
+            # This path is created by the root-owned .socket unit, mode 0660.
+            info = os.stat(address)
+            if info.st_mode & 0o007:
+                raise ServiceError("Gniazdo jest dostępne dla nieuprawnionych użytkowników.")
+    except OSError as exc:
+        raise ServiceError("Nieprawidłowe gniazdo systemd.") from exc
 
 
 def main(argv=None):
@@ -37,20 +60,30 @@ def main(argv=None):
     serve.add_argument("--keyfile")
     serve.add_argument("--insecure-sandbox",action="store_true")
     serve.add_argument("--enable-live",action="store_true")
+    serve.add_argument("--systemd-socket", action="store_true",
+                       help="Tylko prywatne gniazdo AF_UNIX przekazane przez systemd (HTTPS w reverse proxy).")
     a = p.parse_args(argv)
     try:
         if a.action == "serve":
             tls = bool(a.certfile and a.keyfile)
-            if bool(a.certfile) != bool(a.keyfile) or tls == a.insecure_sandbox:
+            if a.systemd_socket:
+                if a.certfile or a.keyfile or a.insecure_sandbox or a.host != "127.0.0.1" or a.port != 8443:
+                    raise ServiceError("Gniazdo systemd nie może być łączone z portem TCP ani lokalnym TLS.")
+                validate_systemd_socket()
+                db_path = Path(a.db)
+                if not db_path.is_file() or not db_path.stat().st_size:
+                    raise ServiceError("Brak istniejącej bazy produkcyjnej. Nie utworzono pustej bazy.")
+            elif bool(a.certfile) != bool(a.keyfile) or tls == a.insecure_sandbox:
                 raise ServiceError("Podaj parę --certfile/--keyfile albo jawne --insecure-sandbox.")
-            if a.enable_live and not tls:
+            if a.enable_live and not (tls or a.systemd_socket):
                 raise ServiceError("Tryb live wymaga HTTPS.")
             if not 1 <= a.port <= 65535:
                 raise ServiceError("Nieprawidłowy port.")
         # Restrict new local database and journal files on POSIX.
         if os.name == "posix":
             os.umask(0o077)
-        svc = LicenseService(a.db,allow_live=(a.action=="serve" and a.enable_live))
+        svc = LicenseService(a.db, allow_live=(a.action == "serve" and a.enable_live),
+                             hourly_prepare_limit=120 if a.action == "serve" and a.systemd_socket else None)
         if a.action == "serve":
             try:
                 import uvicorn
@@ -58,8 +91,11 @@ def main(argv=None):
             except ImportError as exc:
                 raise ServiceError("Zainstaluj dodatek: python -m pip install .[server]") from exc
             uvicorn.run(create_app(svc, sandbox_only=a.insecure_sandbox),
-                        host=a.host,port=a.port,ssl_certfile=a.certfile,ssl_keyfile=a.keyfile,
-                        access_log=False,proxy_headers=False,limit_concurrency=64,timeout_keep_alive=5)
+                        host=a.host, port=a.port, fd=3 if a.systemd_socket else None,
+                        ssl_certfile=a.certfile, ssl_keyfile=a.keyfile,
+                        access_log=False, proxy_headers=False, limit_concurrency=64,
+                        timeout_keep_alive=5, timeout_graceful_shutdown=30,
+                        server_header=False)
             return 0
         if a.action=="init":
             result={"initialized":True}

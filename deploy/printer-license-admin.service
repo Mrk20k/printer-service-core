@@ -1,0 +1,36 @@
+[Unit]
+Description=Printer License — private administration panel
+After=network.target
+
+[Service]
+Type=simple
+User=printer-license
+Group=printer-license
+WorkingDirectory=/opt/printer-license
+StateDirectory=printer-license
+StateDirectoryMode=0700
+UMask=0077
+LoadCredential=admin.json:/etc/printer-license/admin.json
+ExecStart=/opt/printer-license/admin-venv/bin/python -m printer_license.admin serve --db /var/lib/printer-license/licenses.sqlite3 --auth-file %d/admin.json
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+MemoryMax=512M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

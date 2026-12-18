@@ -54,8 +54,11 @@ def main(argv=None):
                     print(f"{name}\t{state}")
             return 0
         if a.action=="usb-list":
-            for i,name in UsbD4Transport.list_devices():
+            devices = UsbD4Transport.list_devices()
+            for i,name in devices:
                 print(f"{i}\t{name}")
+            if not devices:
+                print("Nie znaleziono obsługiwanego interfejsu USB Epson. Sprawdź kabel i sterownik EPSON Utility.")
             return 0
         if a.action!="identify" and not a.model:
             p.error("--model jest wymagany, aby uniemożliwić wybór niewłaściwego profilu")

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+set -euo pipefail
+if [[ $EUID -ne 0 ]]; then echo "Użyj sudo printer-license-admin." >&2; exit 1; fi
+case "${1:-}" in
+    issue|keys|operations|topup|revoke|resolve) ;;
+    *) echo "Polecenia: issue, keys, operations, topup, revoke, resolve" >&2; exit 2 ;;
+esac
+[[ -s /var/lib/printer-license/licenses.sqlite3 ]] || { echo "Brak bazy produkcyjnej; nie utworzono nowej." >&2; exit 1; }
+cd /opt/printer-license
+exec runuser -u printer-license -- /opt/printer-license/venv/bin/python -m printer_license --db /var/lib/printer-license/licenses.sqlite3 "$@"

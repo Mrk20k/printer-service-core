@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily consistent license database backup
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=printer-license-backup.service
+
+[Install]
+WantedBy=timers.target

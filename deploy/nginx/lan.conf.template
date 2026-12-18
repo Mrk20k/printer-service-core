@@ -1,0 +1,9 @@
+server {
+    listen @IP@:8443 ssl;
+    server_name @IP@;
+    ssl_certificate /etc/printer-license/tls/lan-server.crt;
+    ssl_certificate_key /etc/printer-license/tls/lan-server.key;
+    allow @CIDR@;
+    deny all;
+    include /etc/nginx/snippets/printer-license-api.conf;
+}

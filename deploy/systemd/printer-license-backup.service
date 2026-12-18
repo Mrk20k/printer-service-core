@@ -1,0 +1,19 @@
+[Unit]
+Description=Create and verify a license database backup
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+StateDirectory=printer-license-backups
+StateDirectoryMode=0700
+ExecStart=/opt/printer-license/venv/bin/python -m printer_license.backup daily --db /var/lib/printer-license/licenses.sqlite3 --directory /var/lib/printer-license-backups --keep-days 30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native

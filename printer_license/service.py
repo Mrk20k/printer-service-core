@@ -64,12 +64,13 @@ CREATE TABLE IF NOT EXISTS verification_sessions (
 
 class LicenseService:
     def __init__(self, db, *, allow_live=False, clock=time.time, prepare_ttl=600, issue_ttl=300,
-                 profiles=None):
+                 profiles=None, hourly_prepare_limit=None):
         self.db = Path(db)
         self.allow_live = allow_live
         self.clock = clock
         self.prepare_ttl, self.issue_ttl = prepare_ttl, issue_ttl
         self.profiles = profiles
+        self.hourly_prepare_limit = hourly_prepare_limit
         self.sandbox = SandboxProfiles()
         self.db.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
@@ -93,9 +94,18 @@ class LicenseService:
                                  "SELECT operation_id,'settled',created,created,'legacy_precharged',1 "
                                  "FROM ledger WHERE operation_id IS NOT NULL AND delta < 0")
                 conn.execute("PRAGMA user_version=2")
+            conn.execute("CREATE INDEX IF NOT EXISTS operations_license_created ON operations(license_id,created)")
+
+    def healthy(self):
+        try:
+            with contextlib.closing(self._connect()) as conn:
+                conn.execute("SELECT id FROM licenses LIMIT 1").fetchone()
+                return conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        except sqlite3.Error:
+            return False
 
     def _connect(self):
-        conn = sqlite3.connect(self.db, timeout=10, isolation_level=None)
+        conn = sqlite3.connect(self.db.resolve().as_uri() + "?mode=rw", uri=True, timeout=10, isolation_level=None)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA busy_timeout=10000")
@@ -337,8 +347,13 @@ class LicenseService:
                 if self._now() >= expiry:
                     raise ApiError(410, "Operacja wygasła; sprawdź jej stan u administratora.")
             else:
-                opid = uuid4().hex
                 now = self._now()
+                if self.hourly_prepare_limit is not None:
+                    count = conn.execute("SELECT COUNT(*) FROM operations WHERE license_id=? AND created>?",
+                                         (license_row["id"], now - 3600)).fetchone()[0]
+                    if count >= self.hourly_prepare_limit:
+                        raise ApiError(429, "Zbyt wiele nowych operacji. Spróbuj ponownie później.")
+                opid = uuid4().hex
                 conn.execute("INSERT INTO operations(id,license_id,request_id,identity,mode,profile,"
                              "created,prepare_expires,state) VALUES(?,?,?,?,?,?,?,?, 'prepared')",
                              (opid, license_row["id"], rid, ident_json, mode, profile.fingerprint,

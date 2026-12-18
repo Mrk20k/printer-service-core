@@ -1,0 +1,7 @@
+server {
+    listen 80;
+    server_name @DOMAIN@;
+    access_log off;
+    location ^~ /.well-known/acme-challenge/ { root /var/www/printer-license-acme; }
+    location / { return 404; }
+}
