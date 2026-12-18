@@ -185,6 +185,39 @@ class QtWorkflowTests(unittest.TestCase):
         self.assertEqual(self.printer.write_count, 0)
         self.assertEqual(self.balance(self.live), 2)
 
+    def test_diagnostic_key_auto_checks_and_never_resets(self):
+        key=self.service.issue_key("diagnostic",0)
+        self.wifi.return_value=[Device("snmp",self.printer.identity,"192.168.9.2")]
+        before=dict(self.printer.memory)
+        with patch.object(self.service,"authorize",side_effect=AssertionError("unexpected authorise")):
+            self.load(key)
+            self.assertIn("Tryb diagnostyczny",self.window.balance.text())
+            self.assertIn("Nie zmieniono pamięci",self.window.status.text())
+            self.assertEqual(self.window.reset.text(),"Sprawdź ponownie")
+            self.assertTrue(self.window.reset.isEnabled())
+            self.window.reset.click()
+            self.wait()
+            self.assertIn("Nie zmieniono pamięci",self.window.status.text())
+        self.assertEqual(self.printer.write_count,0)
+        self.assertEqual(self.printer.memory,before)
+        self.assertEqual(self.service.balance(key["key"])["spent_credits"],0)
+
+    def test_diagnostic_no_device_is_reported_but_live_is_not(self):
+        import json
+        self.load(self.live)
+        with self.service._tx() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM diagnostic_failures").fetchone()[0],0)
+        code=self.service.issue_key("diagnostic",0)
+        self.load(code)
+        self.assertIn("Raport diagnostyczny zapisano",self.window.status.text())
+        self.assertFalse(self.window.reset.isEnabled())
+        with self.service._tx() as db:
+            rows=db.execute("SELECT license_id,payload FROM diagnostic_failures").fetchall()
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]["license_id"],code["license_id"])
+        self.assertEqual(json.loads(rows[0]["payload"])["reason"],"no_device")
+        self.assertEqual(self.printer.write_count,0)
+
     def test_missing_printer_can_refresh_without_reentering_key(self):
         with patch.object(self.service, "prepare", wraps=self.service.prepare) as prepare:
             self.load(self.live)

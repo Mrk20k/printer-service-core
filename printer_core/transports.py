@@ -127,7 +127,9 @@ class UsbD4Transport:
             serial=self.io.info.get("serial_number") or ""
         except Exception:
             serial=""
-        return parse_identity(self.exchange(command(b"di",b"\x01")),fallback_serial=serial)
+        self.last_identity_response=None
+        self.last_identity_response=self.exchange(command(b"di",b"\x01"))
+        return parse_identity(self.last_identity_response,fallback_serial=serial)
 
     def close(self):
         if self.opened:

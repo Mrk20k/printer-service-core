@@ -11,7 +11,7 @@ from printer_core.profiles import normalize
 API_VERSION = 2
 MAX_STEPS = 64
 MAX_BODY = 32768
-MODES = ("sandbox", "live")
+MODES = ("sandbox", "live", "diagnostic")
 
 
 class ApiError(ServiceError):

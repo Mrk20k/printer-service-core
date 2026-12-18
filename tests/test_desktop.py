@@ -147,7 +147,6 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.sim.write_count, 0)
 
     def test_server_only_approval_for_new_model_without_client_model_list(self):
-        from unittest.mock import patch
         # Artificial hardware fixture only; no new real printer is approved by this test.
         self.printer.identity = replace(self.printer.identity, model="TEST-MODEL")
         settings = replace(self.live, model="TEST-MODEL")
@@ -156,11 +155,12 @@ class DesktopTests(unittest.TestCase):
         self.server.profiles = mock_profiles
         with self.assertRaisesRegex(ServiceError, "zweryfikowanych profili"):
             self.controller.preview(settings)
-        # Emulate approval of a synthetic model exclusively on the server.
-        with patch("printer_license.service.VERIFIED_LIVE_MODELS", frozenset({"TEST-MODEL"})):
-            preview = self.controller.preview(settings, expected_serial=self.printer.identity.serial)
-            self.assertEqual(preview.device["model"], "TEST-MODEL")
-            self.assertGreater(preview.changed_count, 0)
+        # A controlled one-use hardware pilot is enabled entirely on the server.
+        self.server.catalog.add("TEST-MODEL")
+        pilot = self.server.catalog.start_pilot("TEST-MODEL",self.printer.identity.serial,self.printer.identity.firmware or "")
+        preview = self.controller.preview(replace(settings,key=pilot["key"]), expected_serial=self.printer.identity.serial)
+        self.assertEqual(preview.device["model"], "TEST-MODEL")
+        self.assertGreater(preview.changed_count, 0)
         self.assertEqual(self.printer.write_count, 0)
         self.assertEqual(self.counts(self.live), (3, 0, 0))
 

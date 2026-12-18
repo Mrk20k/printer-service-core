@@ -1,4 +1,4 @@
-# Printer Service Core — v0.9.1
+# Printer Service Core — v0.14.0
 
 Prototyp silnika serwisowego Epson z trybem laboratoryjnym. Nie wymaga serwera WIC, nie modyfikuje WIC i nie wykorzystuje jego kodu ani danych. Wersja źródłowa Python 3.11+ (testowana offline na Python 3.12). Projekt zawiera oryginalną bazę i transport D4 ReInkPy na licencji AGPL-3.0-or-later; patrz LICENSE i UPSTREAM.md. Jest to wersja developerska, a nie gotowy produkt zamknięty lub certyfikowane narzędzie serwisowe.
 
@@ -43,7 +43,7 @@ Sprzedaż kodów poza systemem (np. Allegro) z unikatowym identyfikatorem zamów
 
 ## Minimalistyczna aplikacja okienkowa (od v0.6.0)
 
-Qt 6 (PySide6 Essentials), Windows / Linux. Interfejs klienta licencyjnego API v2, oparty na projekcie użytkownika. Od v0.10.0 wczytanie klucza automatycznie rozpoczyna wykrywanie, a o kompatybilności fizycznego modelu decyduje serwer. Nie zmieniono formatu API v2 ani bazy SQLite. Instalacja dodatku GUI w katalogu repozytorium i test przez publiczny serwer HTTPS:
+Qt 6 (PySide6 Essentials), Windows / Linux. Interfejs klienta licencyjnego API v2, oparty na projekcie użytkownika. Od v0.10.0 wczytanie klucza automatycznie rozpoczyna wykrywanie, a o kompatybilności fizycznego modelu decyduje serwer. API v2 zachowuje zgodność dla dotychczasowych kluczy; od v0.12.0 dostępny jest tryb diagnostyczny; od v0.13.0 rejestr niepowodzeń diagnostycznych (schemat 5). Instalacja dodatku GUI w katalogu repozytorium i test przez publiczny serwer HTTPS:
 
     python -m pip install -e ".[gui]"
     python -m printer_license.gui --server https://api.papersreset.pl --sandbox
@@ -56,7 +56,9 @@ Na Windows użyj `py -3` zamiast `python`. Parametry serwera są ustalane przy u
 
 Wybrana drukarka jest ponownie identyfikowana, a klient przekazuje model, numer seryjny, producenta i dostępny firmware w autoryzowanym `POST /v2/prepare`. Serwer wybiera profil, klient waliduje plan i wykonuje wyłącznie odczyt. Brak zgodnego profilu, brak urządzenia lub brak użyć blokują reset. Samo wykrywanie i podgląd nie dokonują zapisu do pamięci ani nie zużywają użycia. Dopiero jawne potwierdzenie fizycznej wymiany absorbera i zgodności planu umożliwia `POST /v2/authorize`; rozliczenie odbywa się po weryfikacji.
 
-**Rozszerzanie zgodności:** zweryfikowane modele live są jawnie wymienione w `VERIFIED_LIVE_MODELS` w `printer_license/service.py`. Obecnie tylko L3160. Dodanie do serwera nowego zweryfikowanego profilu zgodnego z istniejącym protokołem nie wymaga osobnej listy modeli w kliencie; konieczna jest weryfikacja rzeczywistej drukarki/firmware, brak `completion_review` i zgodne ramki. Nie włączaj wszystkich profili z TOML automatycznie. Jeśli transport (np. inny identyfikator/interfejs USB) wymaga nowej obsługi, potrzebna będzie aktualizacja aplikacji. Baza danych profili i edycja przez panel administratora nie są częścią tej wersji.
+**Diagnostyka bez resetu (v0.12.0):** kod PSC-D, generowany w panelu administratora, umożliwia sprawdzenie fizycznej drukarki i aktualnego presetu bez zapisu EEPROM, rozliczenia lub automatycznego zatwierdzania zgodności. [Dokumentacja](docs/DIAGNOSTICS.md).
+
+**Rozszerzanie zgodności (v0.11.0):** lokalna zakładka Drukarki rejestruje modele, umożliwia wystawienie jednorazowego kodu testu fizycznego oraz automatycznie zmienia status z „Testowana” na „Przetestowana” po pełnej weryfikacji po restarcie. Trzy statusy modeli: Dodana, Testowana, Przetestowana. Włączenie profilu dla klientów wymaga osobnego potwierdzenia. Dotychczasowy L3160 pozostaje dopuszczony z odnotowanym zakresem wcześniejszego testu. Profile wymagające przeglądu nie są wydawane. Nowy zgodny profil nie wymaga osobnej listy po stronie klienta; nowy transport USB może wymagać aktualizacji aplikacji. Zobacz [katalog i aktualizację serwera](docs/PRINTER_CATALOG.md).
 
 Wi-Fi wyszukuje przez standardowe zapytanie identyfikacyjne SNMP (bez zapisu), na maksymalnie trzech aktywnych bezpośrednio podłączonych podsieciach prywatnych, każda ograniczona do /24. Poszerzone sieci, izolacja klientów Wi-Fi, wyłączony SNMP lub nietypowe sterowniki mogą uniemożliwić wykrycie. Opcjonalny argument diagnostyczny `--printer-ip` dodaje jawnie wskazany lokalny prywatny adres do wyszukania. USB na Windows korzysta z istniejącego EPSON Utility (WinUSB) dla sprawdzonego deskryptora L3160; nie z portu USBPRINT. Aplikacja nie instaluje i nie podmienia sterowników. Identyfikację D4 na fizycznej drukarce potwierdzono; odczyt kompletnej mapy, zapis i automatyczne wyszukiwanie wymagają testu.
 
@@ -207,3 +209,7 @@ Wersja 0.4.0 zawiera odrębny licencjonowany przepływ z generatorem komend na s
 ## Lokalny panel administratora
 
 Panel webowy na Ubuntu (osobna usługa, dostęp tylko z localhost): [instrukcja instalacji i obsługi](docs/ADMIN_PANEL.md).
+
+## Instalator Windows i strona pobierania
+
+[Instrukcja budowania testowej wersji i wdrożenia strony PaperReset z Turnstile](docs/WINDOWS_RELEASE.md).

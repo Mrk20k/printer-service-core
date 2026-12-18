@@ -1,0 +1,36 @@
+[Unit]
+Description=PaperReset standalone download site
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=paperreset-web
+Group=paperreset-web
+WorkingDirectory=/opt/paperreset-download
+EnvironmentFile=/etc/paperreset-download/site.env
+LoadCredential=turnstile:/etc/paperreset-download/turnstile-secret
+ExecStart=/opt/paperreset-download/venv/bin/python -m uvicorn download_site.app:create_app --factory --host 127.0.0.1 --port 9081 --no-access-log --no-proxy-headers --limit-concurrency 32
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+InaccessiblePaths=-/var/lib/printer-license -/etc/printer-license -/opt/printer-license -/run/printer-license.sock
+MemoryMax=256M
+TasksMax=48
+
+[Install]
+WantedBy=multi-user.target

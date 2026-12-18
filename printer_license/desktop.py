@@ -10,6 +10,7 @@ from printer_core.profiles import normalize
 from printer_core.snmp import SnmpTransport
 from printer_core.transports import Simulator, UsbD4Transport
 from .client import HttpApi, LicensedClient
+from .diagnostic_trace import Trace, Reporter, delivery_note
 from .common import SandboxProfiles, hex_id
 
 
@@ -83,8 +84,8 @@ class DesktopController:
                 raise ServiceError("Dostępny jest symulator Epson L3160.")
             if not settings.key.startswith("PSC-S-"):
                 raise ServiceError("Symulator wymaga klucza testowego (PSC-S).")
-        elif not api.secure or not settings.key.startswith("PSC-L-"):
-            raise ServiceError("Fizyczna drukarka wymaga HTTPS i klucza LIVE (PSC-L).")
+        elif not api.secure or not settings.key.startswith(("PSC-L-","PSC-D-")):
+            raise ServiceError("Fizyczna drukarka wymaga HTTPS i klucza LIVE (PSC-L) lub diagnostycznego (PSC-D).")
         elif settings.transport == "snmp" and not settings.ip:
             raise ServiceError("Podaj lokalny adres IP drukarki.")
         transport = self.transport_factory(settings)
@@ -94,13 +95,44 @@ class DesktopController:
             transport.close()
 
     def balance(self, settings):
-        return self._api(settings).request("GET", "/v2/balance")
+        api=self._api(settings)
+        result=api.request("GET", "/v2/balance")
+        if result.get("kind")=="diagnostic":
+            Reporter(api,self.journal_dir).flush()
+        return result
 
     def operation(self, settings, operation_id):
         return self._api(settings).request("POST", "/v2/operation",
                                            {"operation_id": hex_id(operation_id)})
 
+    def diagnose(self, settings, *, expected_serial=None):
+        if not settings.key.startswith("PSC-D-") or settings.transport not in ("snmp","usb"):
+            raise ServiceError("Diagnostyka wymaga kodu PSC-D i fizycznej drukarki.")
+        entered=False
+        trace=Trace(settings.transport)
+        trace.stage="transport_open"
+        try:
+            with self._client(settings) as client:
+                entered=True
+                result=client.diagnose(settings.model,expected_serial=expected_serial,
+                                       transport_name=settings.transport)
+                trace.stage="transport_close"
+            return result
+        except Exception as exc:
+            if entered and trace.stage!="transport_close":
+                raise
+            delivery=self.diagnostic_failure(settings,trace,exc)
+            raise ServiceError(str(exc)+delivery_note(delivery)) from exc
+
+    def diagnostic_failure(self, settings, trace, exc=None, *, unavailable=()):
+        """Only for an authenticated diagnostic code; never sends reset commands."""
+        if not settings.key.startswith("PSC-D-"):
+            return "lost"
+        return Reporter(self._api(settings),self.journal_dir).record(trace.body(exc,unavailable=unavailable))
+
     def preview(self, settings, *, expected_serial=None):
+        if settings.key.startswith("PSC-D-"):
+            raise ServiceError("Kod diagnostyczny wymaga trybu odczytu.")
         plans = []
         with self._client(settings) as client:
             def check(plan):
@@ -114,6 +146,8 @@ class DesktopController:
 
     def apply(self, settings, preview, *, physically_replaced=False,
               confirmed=False, on_operation=lambda operation_id: None):
+        if settings.key.startswith("PSC-D-"):
+            raise ServiceError("Kod diagnostyczny nie zezwala na zapis EEPROM.")
         if preview is None or preview.settings != settings:
             raise ServiceError("Ustawienia zmieniły się. Najpierw wykonaj nowy podgląd.")
         if not confirmed:
@@ -137,7 +171,7 @@ class DesktopController:
                                 on_plan=guard)
 
     def confirm(self, settings, operation_id, *, restart_confirmed=False):
-        if settings.transport not in ("snmp", "usb") or not restart_confirmed:
+        if settings.key.startswith("PSC-D-") or settings.transport not in ("snmp", "usb") or not restart_confirmed:
             raise ServiceError("Potwierdź ponowne uruchomienie fizycznej drukarki.")
         with self._client(settings) as client:
             return client.confirm(settings.model, hex_id(operation_id),

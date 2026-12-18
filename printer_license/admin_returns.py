@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Manual order-return bookkeeping. Not a payment or credit settlement API.
 
-The additive admin-only table is compatible with deployed schema-2 API servers.
+The additive admin-only table is shared with the current API database.
 Blocking a returned license uses the existing active flag atomically; held
 reservations and completed reset history are never changed by this workflow.
 """
 from printer_core.models import ServiceError
 from .common import hex_id
+from .catalog import SCHEMA_VERSION
 
 
 SCHEMA = """
@@ -35,9 +36,8 @@ def note(value, *, required):
 class AdminReturns:
     def __init__(self, service):
         self.service = service
-        # The old API ignores this additive table and continues to use schema 2.
         with service._tx() as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] != 2:
+            if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
                 raise ServiceError("Nieobsługiwana baza licencji.")
             db.execute(SCHEMA)
 
@@ -46,9 +46,13 @@ class AdminReturns:
         reason = note(reason, required=True)
         s = self.service
         with s._tx() as db:
-            row = db.execute("SELECT id,active FROM licenses WHERE id=?", (license_id,)).fetchone()
+            row = db.execute("SELECT id,active,diagnostic FROM licenses WHERE id=?", (license_id,)).fetchone()
             if row is None:
                 raise ServiceError("Nie znaleziono licencji.")
+            if row["diagnostic"]:
+                raise ServiceError("Kod diagnostyczny nie jest zamówieniem klienta.")
+            if db.execute("SELECT 1 FROM printer_pilots WHERE license_id=?", (license_id,)).fetchone():
+                raise ServiceError("Kod testu fizycznego nie jest zamówieniem klienta.")
             if db.execute("SELECT 1 FROM admin_returns WHERE license_id=?", (license_id,)).fetchone():
                 raise ServiceError("Licencja ma już zgłoszenie zwrotu.")
             db.execute("INSERT INTO admin_returns(license_id,state,reason,created) VALUES(?,'pending',?,?)",

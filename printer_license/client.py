@@ -25,6 +25,7 @@ from printer_core.protocol import command, parse_read, parse_write
 from printer_core.snmp import SnmpTransport
 from printer_core.transports import Simulator, UsbD4Transport
 
+from .diagnostic_trace import Trace, Reporter, delivery_note, clean_response
 from .common import (API_VERSION, MAX_BODY, MAX_STEPS, ApiError, SandboxProfiles,
                      exact_fields, hex_id, identity_dict, identity_from_dict, verify_frame)
 
@@ -44,7 +45,7 @@ class HttpApi:
         if (url.scheme not in ("https", "http") or not url.hostname or url.username
                 or url.password or url.path not in ("", "/") or url.query or url.fragment):
             raise ServiceError("Podaj sam adres serwera HTTP(S), bez danych logowania i ścieżki.")
-        if not isinstance(key, str) or not re.fullmatch(r"PSC-[SL]-[A-Za-z0-9_-]{43}", key):
+        if not isinstance(key, str) or not re.fullmatch(r"PSC-[SLD]-[A-Za-z0-9_-]{43}", key):
             raise ServiceError("Nieprawidłowy format klucza.")
         if url.scheme == "http":
             try:
@@ -204,9 +205,84 @@ class LicensedClient:
             pass
         return None
 
+    def diagnose(self, expected_model, *, expected_serial=None, request_id=None, transport_name=None):
+        """Read only, capturing bounded printer evidence before parsing or API validation."""
+        if self.transport.simulated or not self.api.secure or not self.api.key.startswith("PSC-D-"):
+            raise ServiceError("Diagnostyka fizyczna wymaga HTTPS i klucza PSC-D.")
+        trace=Trace(transport_name or ("snmp" if isinstance(self.transport,SnmpTransport) else
+                                      "usb" if isinstance(self.transport,UsbD4Transport) else "unknown"))
+        reporter=Reporter(self.api,getattr(self.journal,"directory",None))
+        reporter.flush()
+        ident=None
+
+        def identify():
+            try:
+                found=self.transport.identify()
+                trace.identify(found)
+                if normalize(found.model)!=normalize(expected_model):
+                    raise ServiceError("Model drukarki nie odpowiada wybranemu.")
+                identity_from_dict(identity_dict(found))
+                return found
+            finally:
+                trace.capture("identity",getattr(self.transport,"last_identity_response",None))
+
+        try:
+            trace.stage="identify"
+            ident=identify()
+            if expected_serial is not None and ident.serial != expected_serial:
+                raise ServiceError("Dane drukarki zmieniły się. Wyszukaj ją ponownie.")
+            rid=hex_id(request_id or uuid4().hex)
+            trace.stage="prepare"
+            prep=self._request("POST","/v2/prepare",
+                               {"request_id":rid,"mode":"diagnostic","device":identity_dict(ident)},retry_network=True)
+            trace.stage="plan"
+            opid,rwidth,_,steps=self._prepared(prep,ident,"diagnostic",rid,allowed_states=("prepared","no_change"))
+            trace.operation_id=opid
+            trace.stage="eeprom_read"
+            observed=[]
+            for a,_,frame in steps:
+                raw=self.transport.exchange(frame)
+                trace.capture("eeprom",raw,a)
+                observed.append({"address":a,"value":parse_read(raw,a,rwidth)})
+            trace.stage="status"
+            status=self.transport.exchange(command(b"st",b"\x01"))
+            trace.capture("status",status)
+            trace.stage="identity_recheck"
+            if identify()!=ident:
+                raise ServiceError("Drukarka zmieniła się podczas diagnostyki.")
+            trace.stage="report"
+            result=self._request("POST","/v2/report",{"operation_id":opid,"state":"diagnostic_read",
+                    "device":identity_dict(ident),"observed":observed,"st2_hex":clean_response("status",status).hex()},retry_network=True)
+            trace.stage="result"
+            exact_fields(result,("operation_id","state","reported","profile_tested","reset_available",
+                                 "changed_count","printer_state","error_code","credits_remaining","debited","reserved","billing_state"))
+            if (result["operation_id"]!=opid or result["state"]!="diagnostic_read" or result["reported"] is not True
+                    or type(result["profile_tested"]) is not bool or type(result["reset_available"]) is not bool
+                    or (result["reset_available"] and not result["profile_tested"])
+                    or self._int(result["changed_count"],0,len(steps)) != sum(v["value"]!=target for v,(_,target,_) in zip(observed,steps))
+                    or any(self._int(result[k],0,0)!=0 for k in ("credits_remaining","debited","reserved"))
+                    or result["billing_state"]!="none" or not isinstance(result["printer_state"],str)
+                    or (result["error_code"] is not None and not re.fullmatch(r"[A-F0-9]{2}",str(result["error_code"])))):
+                raise ServiceError("Nieprawidłowy wynik diagnostyki.")
+            if not result["reset_available"] or result["printer_state"]=="error" or result["error_code"]:
+                reason=("profile_not_tested" if not result["profile_tested"] else
+                        "reset_unavailable" if not result["reset_available"] else "printer_error")
+                result["diagnostic_delivery"]=reporter.record(trace.body(reason=reason))
+            return result
+        except Exception as exc:
+            # A missing preset is not a reason to probe arbitrary EEPROM cells.
+            # Request only standard read-only ST2 once from an identified Epson.
+            if ident is not None and trace.stage in ("prepare","plan","eeprom_read"):
+                try:
+                    trace.capture("status",self.transport.exchange(command(b"st",b"\x01")))
+                except Exception:
+                    pass
+            delivery=reporter.record(trace.body(exc))
+            raise ServiceError(str(exc)+delivery_note(delivery)) from exc
+
     def confirm(self, expected_model, opid, *, restart_confirmed):
         """Read-only confirmation after manual restart; never writes EEPROM."""
-        if self.transport.simulated or not self.api.secure:
+        if self.transport.simulated or not self.api.secure or getattr(self.api,"key","").startswith("PSC-D-"):
             raise ServiceError("Potwierdzenie restartu dotyczy fizycznej drukarki przez HTTPS.")
         if not restart_confirmed:
             raise ServiceError("Uruchom ponownie drukarkę i jawnie potwierdź restart.")
@@ -239,6 +315,8 @@ class LicensedClient:
 
     def reset(self, expected_model, *, apply=False, absorber_serviced=False, confirm_serial="",
               request_id=None, expected_serial=None, on_plan=lambda plan: None):
+        if getattr(self.api,"key","").startswith("PSC-D-"):
+            raise ServiceError("Kod diagnostyczny nie zezwala na reset. Użyj diagnostyki.")
         ident = self._identity(expected_model)
         if expected_serial is not None and ident.serial != expected_serial:
             raise ServiceError("Dane drukarki zmieniły się. Wyszukaj ją ponownie.")
@@ -335,7 +413,7 @@ class LicensedClient:
 
 def main(argv=None):
     p = ArgumentParser(description="Printer service — klient licencjonowany")
-    p.add_argument("action", choices=("balance","reset","confirm","operation"))
+    p.add_argument("action", choices=("balance","reset","confirm","operation","diagnose"))
     p.add_argument("--server", required=True)
     p.add_argument("--ca-file")
     p.add_argument("--insecure-sandbox", action="store_true")
@@ -352,6 +430,8 @@ def main(argv=None):
     p.add_argument("--journal-dir", default="journals")
     a = p.parse_args(argv)
     transport = None
+    opening_trace = None
+    reporter = None
     try:
         key = os.getenv("PRINTER_LICENSE_KEY") or getpass.getpass("Klucz licencyjny: ")
         api = HttpApi(a.server,key,ca_file=a.ca_file,insecure_sandbox=a.insecure_sandbox)
@@ -366,12 +446,23 @@ def main(argv=None):
             return 0
         if a.action=="confirm" and (not a.operation_id or not a.restart_confirmed or a.transport=="sim"):
             p.error("confirm wymaga fizycznego transportu, --operation-id i --restart-confirmed.")
+        if a.action == "diagnose" and (a.transport == "sim" or a.apply or not key.startswith("PSC-D-")):
+            raise ServiceError("Diagnostyka wymaga fizycznego transportu, kodu PSC-D i nie przyjmuje --apply.")
+        if key.startswith("PSC-D-") and a.action != "diagnose":
+            raise ServiceError("Kod diagnostyczny nie zezwala na reset. Użyj diagnose.")
+        if a.action=="diagnose":
+            if api.request("GET","/v2/balance").get("kind")!="diagnostic":
+                raise ServiceError("Wymagany kod diagnostyczny.")
+            reporter=Reporter(api,a.journal_dir)
+            reporter.flush()
+            opening_trace=Trace(a.transport)
+            opening_trace.stage="transport_open"
         if a.transport == "sim":
             if not key.startswith("PSC-S-"):
                 raise ServiceError("Symulator wymaga klucza sandbox.")
             transport = Simulator(a.model,SandboxProfiles(),lab_mode=True)
         else:
-            if not api.secure or not key.startswith("PSC-L-"):
+            if not api.secure or not key.startswith(("PSC-L-","PSC-D-")):
                 raise ServiceError("Fizyczne urządzenie wymaga HTTPS i klucza live.")
             if a.apply and not (a.absorber_serviced and a.confirm_serial):
                 raise ServiceError("Przed zapisem potwierdź obsługę absorbera i numer seryjny.")
@@ -382,6 +473,11 @@ def main(argv=None):
             else:
                 transport = UsbD4Transport(a.usb_index)
         client = LicensedClient(api,transport,JsonlJournal(a.journal_dir))
+        if a.action=="diagnose":
+            opening_trace=None
+            result=client.diagnose(a.model,request_id=a.request_id,transport_name=a.transport)
+            print(json.dumps(result,indent=2,ensure_ascii=False))
+            return 0
         if a.action=="confirm":
             result=client.confirm(a.model,a.operation_id,restart_confirmed=a.restart_confirmed)
             print(json.dumps(result,indent=2,ensure_ascii=False))
@@ -392,7 +488,8 @@ def main(argv=None):
         print(json.dumps(result,indent=2,ensure_ascii=False))
         return 0 if result["state"] in ("preview","no_change","memory_verified") else 2
     except (ServiceError,ValueError,OSError) as exc:
-        print("BŁĄD:",str(exc),file=sys.stderr)
+        note=delivery_note(reporter.record(opening_trace.body(exc))) if opening_trace is not None else ""
+        print("BŁĄD:",str(exc)+note,file=sys.stderr)
         return 1
     finally:
         if transport:

@@ -5,3 +5,5 @@
 .license-label{margin-bottom:15px}
 .return-stats{grid-template-columns:repeat(2,minmax(0,1fr));max-width:620px}
 #return-panel form{margin-top:16px}
+
+.diagnostic-raw{max-width:480px;max-height:360px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;background:#f3f5f7;padding:12px;border-radius:6px;color:#243746}

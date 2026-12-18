@@ -108,7 +108,9 @@ class SnmpTransport:
         return decode_response(reply,oid,self.community,rid)
 
     def identify(self):
-        return parse_identity(self._get(ID_OID))
+        self.last_identity_response=None
+        self.last_identity_response=self._get(ID_OID)
+        return parse_identity(self.last_identity_response)
     def exchange(self,frame):
         return self._get(CTRL_OID+tuple(frame))
     def close(self):

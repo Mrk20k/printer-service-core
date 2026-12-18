@@ -16,6 +16,7 @@ from printer_core.models import ServiceError
 from printer_core.profiles import normalize
 from .common import ApiError
 from .desktop import DesktopController, Settings
+from .diagnostic_trace import Trace, delivery_note
 from .discovery import Device, discover_usb, discover_wifi, preferred_device, scan_devices
 from .pending import Pending, PendingStore
 
@@ -81,6 +82,7 @@ class Window(QWidget):
         self.settings = None
         self.license_id = None
         self.remaining = None
+        self.diagnostic = False
         self.preview = None
         self.pending = None
         self.busy = False
@@ -183,7 +185,8 @@ class Window(QWidget):
 
     def set_remaining(self, remaining):
         self.remaining = remaining if type(remaining) is int and remaining >= 0 else None
-        self.balance.setText(f"Pozostałe użycia: {self.remaining if self.remaining is not None else '—'}")
+        self.balance.setText("Tryb diagnostyczny · bez resetu" if self.diagnostic else
+                             f"Pozostałe użycia: {self.remaining if self.remaining is not None else '—'}")
 
     def selection(self):
         return self.printers.currentData()
@@ -204,7 +207,10 @@ class Window(QWidget):
         self.mode.setEnabled(loaded and not self.busy)
         self.printers.setEnabled(loaded and self.printers.count() > 1 and not self.busy)
         self.refresh.setEnabled(loaded and mode is not None and not self.busy)
-        if self.pending:
+        if self.diagnostic:
+            self.reset.setText("Sprawdź ponownie")
+            ready = isinstance(device, Device) and device.identified
+        elif self.pending:
             self.reset.setText("Sprawdź rozliczenie" if self.pending.transport == "sim" else "Sprawdź po restarcie")
             ready = self.pending.transport == "sim" or (
                 isinstance(device, Device) and device.transport == self.pending.transport
@@ -225,13 +231,15 @@ class Window(QWidget):
     @Slot()
     def key_changed(self):
         self.settings = self.license_id = self.pending = None
+        self.diagnostic = False
         self.set_remaining(None)
         self.mode.blockSignals(True)
         self.mode.clear()
         self.mode.addItem("Wybierz połączenie", None)
         self.mode.blockSignals(False)
         self.clear_devices()
-        self.status_text()
+        self.status_text("Kod diagnostyczny: wyniki nieudanych testów, numer seryjny i odpowiedzi drukarki "
+                         "będą wysłane do serwisu w celu analizy." if self.key.text().strip().startswith("PSC-D-") else "")
         self.sync()
 
     def start(self, message, job, completed):
@@ -284,12 +292,12 @@ class Window(QWidget):
         def job():
             balance = self.controller.balance(config)
             kind = balance.get("kind")
-            if kind not in ("live", "sandbox"):
+            if kind not in ("live", "sandbox", "diagnostic"):
                 raise ServiceError("Nieznany typ klucza produktu.")
             if kind == "sandbox" and not self.sandbox:
                 raise ServiceError("To klucz testowy. Uruchom aplikację w trybie testowym.")
             license_id = balance["license_id"]
-            pending = self.store.load(license_id)
+            pending = None if kind == "diagnostic" else self.store.load(license_id)
             if pending:
                 state = self.controller.operation(config, pending.operation_id)
                 if state.get("billing_state") in ("settled", "released", "none"):
@@ -300,6 +308,7 @@ class Window(QWidget):
         def done(data):
             balance, self.pending = data
             self.settings, self.license_id = config, balance["license_id"]
+            self.diagnostic = balance["kind"] == "diagnostic"
             self.set_remaining(balance["credits_remaining"])
             self.mode.blockSignals(True)
             self.mode.clear()
@@ -312,7 +321,7 @@ class Window(QWidget):
                 self.mode.addItem("Wi-Fi", "snmp")
             self.mode.setCurrentIndex(1)
             self.mode.blockSignals(False)
-            if not self.remaining and not self.pending:
+            if not self.diagnostic and not self.remaining and not self.pending:
                 self.status_text("Brak dostępnych użyć.")
             else:
                 self.scan()
@@ -334,15 +343,30 @@ class Window(QWidget):
             return
         self.clear_devices()
 
-        if not self.remaining and not self.pending:
+        if not self.diagnostic and not self.remaining and not self.pending:
             self.status_text("Brak dostępnych użyć.")
             self.sync()
             return
 
+        diagnostic=self.diagnostic
+        settings=self.settings
         def job():
-            return scan_devices(mode, extra_ip=self.extra_ip, usb=discover_usb, wifi=discover_wifi)
+            trace=Trace(mode) if diagnostic else None
+            try:
+                result=scan_devices(mode,extra_ip=self.extra_ip,usb=discover_usb,wifi=discover_wifi,
+                                    **({"trace":trace} if diagnostic else {}))
+            except Exception as exc:
+                if diagnostic:
+                    delivery=self.controller.diagnostic_failure(settings,trace,exc)
+                    raise ServiceError(str(exc)+delivery_note(delivery)) from exc
+                raise
+            delivery=None
+            if diagnostic and not result.devices:
+                delivery=self.controller.diagnostic_failure(settings,trace,unavailable=result.unavailable)
+            return result,delivery
 
-        def done(result):
+        def done(data):
+            result,delivery=data
             devices = result.devices
             selected = preferred_device(devices, pending=self.pending)
             self.printers.blockSignals(True)
@@ -365,6 +389,8 @@ class Window(QWidget):
                            "i drukarka są w tej samej sieci Wi-Fi. Następnie kliknij Odśwież.")
                 if result.unavailable:
                     message += " Nie udało się sprawdzić: " + ", ".join(result.unavailable) + "."
+                if delivery:
+                    message+=delivery_note(delivery)
                 self.status_text(message, error=True)
         self.start("Wyszukiwanie drukarek…", job, done)
 
@@ -385,6 +411,25 @@ class Window(QWidget):
                 self.status_text("Wybierz drukarkę poprzedniej operacji, aby sprawdzić wynik.", error=True)
             return
         settings = self.selected_settings()
+        if self.diagnostic:
+            def diagnostic_done(result):
+                if not result["profile_tested"]:
+                    message = "Odczyt prawidłowy. Profil istnieje, ale fizyczny reset nie został przetestowany."
+                elif not result["reset_available"]:
+                    message = "Odczyt prawidłowy. Profil przetestowany, lecz niedopuszczony obecnie do resetu."
+                elif not result["changed_count"]:
+                    message = "Odczyt prawidłowy. Wartości licznika są już zgodne z presetem."
+                else:
+                    message = "Odczyt prawidłowy. Profil resetu dostępny — wymagany osobny klucz LIVE."
+                if result["printer_state"] != "idle" or result["error_code"]:
+                    message += " Stan drukarki: " + result["printer_state"] + (", błąd " + result["error_code"] if result["error_code"] else "") + "."
+                if result.get("diagnostic_delivery"):
+                    message+=delivery_note(result["diagnostic_delivery"])
+                self.status_text(message + " Nie zmieniono pamięci drukarki.")
+            def diagnostic_job():
+                return self.controller.diagnose(settings,expected_serial=device.identity.serial)
+            self.start("Diagnostyka drukarki — tylko odczyt…",diagnostic_job,diagnostic_done)
+            return
         def done(preview):
             self.preview = preview
             self.set_remaining(preview.credits_remaining)
@@ -421,6 +466,9 @@ class Window(QWidget):
     @Slot()
     def reset_clicked(self):
         if self.busy or not self.reset.isEnabled():
+            return
+        if self.diagnostic:
+            self.printer_changed()
             return
         if self.pending:
             self.verify_pending()

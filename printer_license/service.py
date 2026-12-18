@@ -12,17 +12,14 @@ import time
 from uuid import uuid4
 
 from printer_core.models import ServiceError
-from printer_core.profiles import TomlProfiles, normalize
+from printer_core.profiles import normalize
+from .diagnostic_trace import validate as validate_failure
+from .catalog import PrinterCatalog, SCHEMA_VERSION, migrate as migrate_catalog
 from printer_core.protocol import read_frame, write_frame
 from printer_core.status import decode_st2
-from .common import (API_VERSION, MAX_STEPS, ApiError, SandboxProfiles, canonical,
+from .common import (API_VERSION, ApiError, SandboxProfiles, canonical,
                      exact_fields, hex_id, identity_from_dict, identity_dict,
                      mode_value, safe_text)
-
-# Only hardware-verified profiles may authorize live operations. Adding a
-# compatible model is a server-side release decision, never inferred from
-# candidate profiles or from the client's claim about compatibility.
-VERIFIED_LIVE_MODELS = frozenset({"L3160"})
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS licenses (
@@ -77,6 +74,7 @@ class LicenseService:
         self.profiles = profiles
         self.hourly_prepare_limit = hourly_prepare_limit
         self.sandbox = SandboxProfiles()
+        self.catalog = PrinterCatalog(self)
         self.db.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
             fd = os.open(self.db, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -86,7 +84,7 @@ class LicenseService:
         # Schema migration is serialized and atomic, including legacy accounting.
         with self._tx() as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2):
+            if version not in (0, 1, 2, 3, 4, SCHEMA_VERSION):
                 raise ServiceError("Nieobsługiwana wersja bazy licencji.")
             if version < 2:
                 for statement in SCHEMA.split(";"):
@@ -98,14 +96,29 @@ class LicenseService:
                     conn.execute("INSERT INTO reservations(operation_id,state,created,updated,reason,legacy) "
                                  "SELECT operation_id,'settled',created,created,'legacy_precharged',1 "
                                  "FROM ledger WHERE operation_id IS NOT NULL AND delta < 0")
-                conn.execute("PRAGMA user_version=2")
+            if version < 3:
+                migrate_catalog(conn, self._now())
+            if version < 4:
+                # A diagnostic code uses the existing license ledger but has
+                # no reset credits. The DB constraint also prevents top-ups.
+                conn.execute("ALTER TABLE licenses ADD COLUMN diagnostic INTEGER NOT NULL DEFAULT 0 "
+                             "CHECK(diagnostic IN (0,1) AND (diagnostic=0 OR (kind='live' AND credits=0)))")
+            if version < 5:
+                conn.execute("CREATE TABLE diagnostic_failures (id TEXT PRIMARY KEY, "
+                             "license_id TEXT NOT NULL REFERENCES licenses(id), created INTEGER NOT NULL, "
+                             "payload TEXT NOT NULL)")
+                conn.execute("CREATE INDEX diagnostic_failures_license_created ON diagnostic_failures(license_id,created)")
+                conn.execute("CREATE INDEX diagnostic_failures_created ON diagnostic_failures(created)")
+            conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             conn.execute("CREATE INDEX IF NOT EXISTS operations_license_created ON operations(license_id,created)")
 
     def healthy(self):
         try:
             with contextlib.closing(self._connect()) as conn:
-                conn.execute("SELECT id FROM licenses LIMIT 1").fetchone()
-                return conn.execute("PRAGMA user_version").fetchone()[0] == 2
+                conn.execute("SELECT id,diagnostic FROM licenses LIMIT 1").fetchone()
+                conn.execute("SELECT model FROM printer_models LIMIT 1").fetchone()
+                conn.execute("SELECT id FROM diagnostic_failures LIMIT 1").fetchone()
+                return conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         except sqlite3.Error:
             return False
 
@@ -132,7 +145,7 @@ class LicenseService:
 
     @staticmethod
     def _digest(key):
-        if not isinstance(key, str) or not re.fullmatch(r"PSC-[SL]-[A-Za-z0-9_-]{43}", key):
+        if not isinstance(key, str) or not re.fullmatch(r"PSC-[SLD]-[A-Za-z0-9_-]{43}", key):
             raise ApiError(401, "Nieprawidłowy klucz licencyjny.")
         return hashlib.sha256(key.encode("ascii")).hexdigest()
 
@@ -140,6 +153,8 @@ class LicenseService:
         row = conn.execute("SELECT * FROM licenses WHERE digest=?", (self._digest(key),)).fetchone()
         if row is None:
             raise ApiError(401, "Nieprawidłowy klucz licencyjny.")
+        if bool(row["diagnostic"]) != key.startswith("PSC-D-"):
+            raise ApiError(403, "Klucz nie jest przeznaczony dla tego trybu.")
         if not row["active"] and not allow_revoked:
             raise ApiError(403, "Klucz został zdezaktywowany.")
         return row
@@ -155,23 +170,31 @@ class LicenseService:
 
     def issue_key(self, kind, credits, label="", order_ref=None):
         mode_value(kind)
-        self._count(credits)
+        if kind == "diagnostic":
+            if type(credits) is not int or credits != 0 or order_ref is not None:
+                raise ServiceError("Kod diagnostyczny nie ma użyć resetu ani zamówienia.")
+        else:
+            self._count(credits)
         if label and not safe_text(label):
             raise ServiceError("Nieprawidłowa etykieta klucza (ASCII, maks. 128 znaków).")
         if order_ref is not None and not safe_text(order_ref):
             raise ServiceError("Nieprawidłowy identyfikator zamówienia.")
-        key = "PSC-" + ("S-" if kind == "sandbox" else "L-") + secrets.token_urlsafe(32)
-        lid = uuid4().hex
         with self._tx() as conn:
-            if order_ref is not None:
-                existing = conn.execute("SELECT license_id FROM orders WHERE reference=?",(order_ref,)).fetchone()
-                if existing:
-                    raise ServiceError("Zamówienie ma już kod. ID licencji: " + existing["license_id"])
-            conn.execute("INSERT INTO licenses VALUES(?,?,?,?,?,?,?)",
-                         (lid, self._digest(key), kind, credits, 1, label, self._now()))
-            self._ledger(conn, lid, None, credits, "issued_key")
-            if order_ref is not None:
-                conn.execute("INSERT INTO orders VALUES(?,?,?)",(order_ref,lid,self._now()))
+            return self._issue(conn,kind,credits,label,order_ref)
+
+    def _issue(self, conn, kind, credits, label, order_ref):
+        key = "PSC-" + {"sandbox":"S-","live":"L-","diagnostic":"D-"}[kind] + secrets.token_urlsafe(32)
+        lid = uuid4().hex
+        if order_ref is not None:
+            existing = conn.execute("SELECT license_id FROM orders WHERE reference=?",(order_ref,)).fetchone()
+            if existing:
+                raise ServiceError("Zamówienie ma już kod. ID licencji: " + existing["license_id"])
+        diagnostic = kind == "diagnostic"
+        conn.execute("INSERT INTO licenses(id,digest,kind,credits,active,label,created,diagnostic) VALUES(?,?,?,?,?,?,?,?)",
+                     (lid, self._digest(key), "live" if diagnostic else kind, credits, 1, label, self._now(), int(diagnostic)))
+        self._ledger(conn, lid, None, credits, "issued_key")
+        if order_ref is not None:
+            conn.execute("INSERT INTO orders VALUES(?,?,?)",(order_ref,lid,self._now()))
         return {"license_id": lid, "key": key, "kind": kind, "credits": credits,
                 "order_ref": order_ref}
 
@@ -182,6 +205,10 @@ class LicenseService:
             row = conn.execute("SELECT * FROM licenses WHERE id=?", (license_id,)).fetchone()
             if row is None or not row["active"]:
                 raise ServiceError("Brak aktywnego klucza.")
+            if row["diagnostic"]:
+                raise ServiceError("Kod diagnostyczny nie ma użyć resetu.")
+            if conn.execute("SELECT 1 FROM printer_pilots WHERE license_id=?", (license_id,)).fetchone():
+                raise ServiceError("Jednorazowego kodu testu fizycznego nie można doładować.")
             if row["credits"] + credits > 1000000:
                 raise ServiceError("Przekroczono limit salda.")
             conn.execute("UPDATE licenses SET credits=credits+? WHERE id=?", (credits, license_id))
@@ -193,6 +220,7 @@ class LicenseService:
         with self._tx() as conn:
             if not conn.execute("UPDATE licenses SET active=0 WHERE id=?", (license_id,)).rowcount:
                 raise ServiceError("Nie znaleziono klucza.")
+            self.catalog.cancel_license(conn,license_id)
             self._ledger(conn, license_id, None, 0, "revoked")
 
     def _billing(self, conn, license_id):
@@ -233,7 +261,7 @@ class LicenseService:
     def _settlement_result(self, conn, op):
         reservation = self._reservation(conn, op)
         billing = reservation["state"] if reservation is not None else "none"
-        return {"operation_id":op["id"],"state":op["state"],"billing_state":billing,
+        return {"operation_id":op["id"],"state":"diagnostic_read" if op["mode"]=="diagnostic" and op["state"]=="no_change" else op["state"],"billing_state":billing,
                 "debited":int(billing=="settled"),"reserved":int(billing=="held"),
                 **self._billing(conn,op["license_id"])}
 
@@ -251,12 +279,14 @@ class LicenseService:
             if (decision=="release" and reservation["state"]=="held" and op["mode"]=="live"
                     and op["state"]=="issued" and self._now()<op["issued_expires"]):
                 raise ServiceError("Plan może być jeszcze wykonywany; zaczekaj na raport lub wygaśnięcie.")
-            self._settle(conn,op,"released" if decision=="release" else "settled","admin:"+reason.strip())
+            changed = self._settle(conn,op,"released" if decision=="release" else "settled","admin:"+reason.strip())
+            if changed and decision == "settle":
+                self.catalog.manual_settlement(conn,op)
             return self._settlement_result(conn,op)
 
     def list_keys(self):
         with contextlib.closing(self._connect()) as conn:
-            rows = conn.execute("SELECT l.id,l.kind,l.credits,l.active,l.label,l.created,o.reference AS order_ref "
+            rows = conn.execute("SELECT l.id,CASE WHEN l.diagnostic=1 THEN 'diagnostic' ELSE l.kind END AS kind,l.credits,l.active,l.label,l.created,o.reference AS order_ref "
                                 "FROM licenses l LEFT JOIN orders o ON l.id=o.license_id ORDER BY l.created DESC,l.id").fetchall()
             return [{**dict(row),**self._billing(conn,row["id"])} for row in rows]
 
@@ -272,7 +302,7 @@ class LicenseService:
     def balance(self, key):
         with self._tx() as conn:
             row = self._auth(conn, key)
-            return {"license_id": row["id"], "kind": row["kind"], "credits": row["credits"],
+            return {"license_id": row["id"], "kind": "diagnostic" if row["diagnostic"] else row["kind"], "credits": row["credits"],
                     **self._billing(conn,row["id"])}
 
     def operation(self, key, body):
@@ -286,22 +316,18 @@ class LicenseService:
         try:
             if mode == "sandbox":
                 return self.sandbox.get(identity)
-            if not self.allow_live:
-                raise ApiError(403, "Serwer nie zezwala na operacje na fizycznych drukarkach.")
-            # This is the one hardware model with a confirmed persistent write.
-            if normalize(identity.model) not in VERIFIED_LIVE_MODELS or identity.serial.startswith("SIMULATED-"):
-                raise ApiError(400, "Model nie znajduje się na liście zweryfikowanych profili live.")
-            if self.profiles is None:
-                self.profiles = TomlProfiles()
-            profile = self.profiles.get(identity)
-            if (profile.completion_review or profile.completion_masks
-                    or not 1 <= len(profile.reset_values) <= MAX_STEPS):
-                raise ApiError(400, "Profil wymaga dodatkowej weryfikacji.")
-            return profile
+            if identity.serial.startswith("SIMULATED-"):
+                raise ApiError(400,"Tryb LIVE nie obsługuje symulatora.")
+            return self.catalog.profile(identity)
         except ApiError:
             raise
         except ServiceError as exc:
             raise ApiError(400, str(exc)) from exc
+
+    def _check_live(self, conn, identity, profile, license_id):
+        if not self.allow_live:
+            raise ApiError(403, "Serwer nie zezwala na operacje na fizycznych drukarkach.")
+        self.catalog.authorize_model(conn,identity,profile,license_id)
 
     def _op(self, conn, license_row, operation_id):
         hex_id(operation_id)
@@ -335,9 +361,13 @@ class LicenseService:
         ident_json = canonical(identity_dict(identity))
         with self._tx() as conn:
             license_row = self._auth(conn, key)
-            if license_row["kind"] != mode:
+            if ("diagnostic" if license_row["diagnostic"] else license_row["kind"]) != mode:
                 raise ApiError(403, "Klucz nie jest przeznaczony dla tego trybu.")
+            if mode == "live" and not self.allow_live:
+                raise ApiError(403, "Serwer nie zezwala na operacje na fizycznych drukarkach.")
             profile = self._profile(identity, mode)
+            if mode == "live":
+                self._check_live(conn,identity,profile,license_row["id"])
             row = conn.execute("SELECT * FROM operations WHERE license_id=? AND request_id=?",
                                (license_row["id"], rid)).fetchone()
             if row is not None:
@@ -353,10 +383,11 @@ class LicenseService:
                     raise ApiError(410, "Operacja wygasła; sprawdź jej stan u administratora.")
             else:
                 now = self._now()
-                if self.hourly_prepare_limit is not None:
+                limit = (min(self.hourly_prepare_limit,120) if self.hourly_prepare_limit is not None else 120) if mode == "diagnostic" else self.hourly_prepare_limit
+                if limit is not None:
                     count = conn.execute("SELECT COUNT(*) FROM operations WHERE license_id=? AND created>?",
                                          (license_row["id"], now - 3600)).fetchone()[0]
-                    if count >= self.hourly_prepare_limit:
+                    if count >= limit:
                         raise ApiError(429, "Zbyt wiele nowych operacji. Spróbuj ponownie później.")
                 opid = uuid4().hex
                 conn.execute("INSERT INTO operations(id,license_id,request_id,identity,mode,profile,"
@@ -397,8 +428,14 @@ class LicenseService:
             raise ApiError(400, "Wymagane jawne potwierdzenie.")
         with self._tx() as conn:
             lic = self._auth(conn, key)
+            if lic["diagnostic"]:
+                raise ApiError(403,"Kod diagnostyczny nie zezwala na zapis EEPROM.")
             op = self._op(conn, lic, body["operation_id"])
+            if op["mode"] == "diagnostic":
+                raise ApiError(403,"Operacja diagnostyczna nie zezwala na zapis EEPROM.")
             ident, profile = self._current_profile(op)
+            if op["mode"] == "live":
+                self._check_live(conn,ident,profile,lic["id"])
             if body["confirm_serial"] != ident.serial or (op["mode"] == "live" and not body["absorber_serviced"]):
                 raise ApiError(400, "Potwierdź numer seryjny i fizyczną obsługę absorbera.")
             observed = self._observed(body["observed"], profile)
@@ -440,13 +477,87 @@ class LicenseService:
             final = self._op(conn, lic, op["id"])
             return self._issued_response(final, ident, profile, observed)
 
+    def _diagnostic_report(self, key, body):
+        """Only read reports; never issue commands, settle credit or approve a model."""
+        exact_fields(body, ("operation_id","state","device","observed","st2_hex"))
+        with self._tx() as conn:
+            lic = self._auth(conn, key)
+            if not lic["diagnostic"]:
+                raise ApiError(403,"Wymagany kod diagnostyczny.")
+            op = self._op(conn,lic,body["operation_id"])
+            if op["mode"] != "diagnostic":
+                raise ApiError(403,"Nie jest to operacja diagnostyczna.")
+            ident, profile = self._current_profile(op)
+            if identity_from_dict(body["device"]) != ident:
+                raise ApiError(409,"Drukarka zmieniła się podczas diagnostyki.")
+            values = self._observed(body["observed"],profile)
+            raw = body["st2_hex"]
+            if not isinstance(raw,str) or not 1<=len(raw)<=16000 or not re.fullmatch(r"[a-fA-F0-9]+",raw):
+                raise ApiError(400,"Nieprawidłowy status ST2.")
+            try:
+                status = decode_st2(bytes.fromhex(raw))
+            except (ValueError,ServiceError) as exc:
+                raise ApiError(400,"Nieprawidłowy status ST2.") from exc
+            if not self._serial_matches(ident,status):
+                raise ApiError(409,"Status nie potwierdza numeru seryjnego drukarki.")
+            evidence = {"values":values,"state":status["state"],"error_code":status["error_code"]}
+            encoded = canonical(evidence)
+            if op["state"] == "no_change":
+                if op["observed"] != encoded:
+                    raise ApiError(409,"Zapisano już inny wynik diagnostyki.")
+            else:
+                if op["state"] != "prepared" or self._now() >= op["prepare_expires"]:
+                    raise ApiError(410,"Sesja diagnostyczna wygasła.")
+                conn.execute("UPDATE operations SET state='no_change',observed=?,issued_expires=prepare_expires,"
+                             "changed_count=?,verified_count=0,reported=? WHERE id=?",
+                             (encoded,sum(v != target for v,(_,target) in zip(values,profile.reset_values)),self._now(),op["id"]))
+            row = conn.execute("SELECT * FROM printer_models WHERE model=?",(normalize(ident.model),)).fetchone()
+            tested = bool(row and row["verified_profile"] == profile.fingerprint and
+                          (row["verification_source"] == "legacy_lab" or row["verified_firmware"] == ident.firmware))
+            published = bool(tested and row["public_enabled"] and self.allow_live)
+            return {"operation_id":op["id"],"state":"diagnostic_read","reported":True,
+                    "profile_tested":tested,"reset_available":published,
+                    "changed_count":sum(v != target for v,(_,target) in zip(values,profile.reset_values)),
+                    "printer_state":status["state"],"error_code":status["error_code"],
+                    "credits_remaining":0,"debited":0,"reserved":0,"billing_state":"none"}
+
+    def _diagnostic_failure(self, key, body):
+        with self._tx() as conn:
+            lic=self._auth(conn,key)
+            if not lic["diagnostic"]:
+                raise ApiError(403,"Wymagany kod diagnostyczny.")
+            payload=validate_failure(body)
+            rid=body["report_id"]
+            previous=conn.execute("SELECT * FROM diagnostic_failures WHERE id=?",(rid,)).fetchone()
+            if previous:
+                if previous["license_id"]!=lic["id"] or previous["payload"]!=payload:
+                    raise ApiError(409,"Identyfikator raportu jest już zajęty.")
+                return {"report_id":rid,"stored":True}
+            if body["operation_id"] is not None:
+                op=self._op(conn,lic,body["operation_id"])
+                if op["mode"]!="diagnostic":
+                    raise ApiError(403,"Nie jest to operacja diagnostyczna.")
+            now=self._now()
+            if conn.execute("SELECT COUNT(*) FROM diagnostic_failures WHERE license_id=? AND created>?",
+                            (lic["id"],now-3600)).fetchone()[0]>=120:
+                raise ApiError(429,"Limit raportów diagnostycznych; spróbuj później.")
+            conn.execute("INSERT INTO diagnostic_failures(id,license_id,created,payload) VALUES(?,?,?,?)",
+                         (rid,lic["id"],now,payload))
+            return {"report_id":rid,"stored":True}
+
     def report(self, key, body):
+        if isinstance(body,dict) and body.get("state") == "diagnostic_failure":
+            return self._diagnostic_failure(key,body)
+        if isinstance(body,dict) and body.get("state") == "diagnostic_read":
+            return self._diagnostic_report(key,body)
         exact_fields(body, ("operation_id", "state", "verified_changes","observed"))
         state, count = body["state"], body["verified_changes"]
         if state not in ("memory_verified", "interrupted", "not_attempted") or type(count) is not int:
             raise ApiError(400, "Nieprawidłowy raport.")
         with self._tx() as conn:
             lic = self._auth(conn, key, allow_revoked=True)
+            if lic["diagnostic"]:
+                raise ApiError(403,"Kod diagnostyczny nie zgłasza resetów.")
             op = self._op(conn, lic, body["operation_id"])
             _, profile = self._current_profile(op)
             if state == "memory_verified":
@@ -480,6 +591,8 @@ class LicenseService:
         exact_fields(body,("operation_id",))
         with self._tx() as conn:
             lic=self._auth(conn,key,allow_revoked=True)
+            if lic["diagnostic"]:
+                raise ApiError(403,"Kod diagnostyczny nie potwierdza resetów.")
             op=self._op(conn,lic,body["operation_id"])
             if op["mode"]!="live" or self._billing_state(conn,op)!="held":
                 raise ApiError(409,"Brak aktywnej rezerwacji live.")
@@ -506,9 +619,21 @@ class LicenseService:
         if serial == ident.serial:
             return True
         try:
-            return bytes.fromhex(ident.serial).decode("ascii")==serial
+            if bytes.fromhex(ident.serial).decode("ascii")==serial:
+                return True
         except (ValueError,UnicodeError):
-            return False
+            pass
+        # Observed on L3160: identify's SN is 18 hex characters, with
+        # the first eight ASCII characters hex-encoded and the last two
+        # decimal digits written literally. ST2 contains all ten ASCII
+        # characters. This is a model-specific representation, not a
+        # general prefix/suffix-only serial-number match.
+        if (normalize(ident.model) == "L3160" and ident.manufacturer.upper() == "EPSON"
+                and re.fullmatch(r"[A-Z0-9]{8}[0-9]{2}",serial)
+                and re.fullmatch(r"[0-9a-fA-F]{16}[0-9]{2}",ident.serial)):
+            expected = serial[:8].encode("ascii").hex() + serial[8:]
+            return ident.serial.lower() == expected
+        return False
 
     def finalize(self,key,body):
         exact_fields(body,("operation_id","verification_id","device","observed","st2_hex","restart_confirmed"))
@@ -517,6 +642,8 @@ class LicenseService:
             raise ApiError(400,"Potwierdź restart fizycznej drukarki.")
         with self._tx() as conn:
             lic=self._auth(conn,key,allow_revoked=True)
+            if lic["diagnostic"]:
+                raise ApiError(403,"Kod diagnostyczny nie potwierdza resetów.")
             op=self._op(conn,lic,body["operation_id"])
             if op["mode"]!="live":
                 raise ApiError(409,"Potwierdzenie restartu dotyczy live.")
@@ -555,4 +682,5 @@ class LicenseService:
                           "post_restart_verified" if success else "post_restart_not_verified",op["id"]))
             if success:
                 self._settle(conn,op,"settled","post_restart_verified")
+                self.catalog.record_success(conn,op,ident,profile)
             return {**self._settlement_result(conn,op),"post_restart_verified":success}

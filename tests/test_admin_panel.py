@@ -52,7 +52,7 @@ class AdminTests(unittest.TestCase):
                                 headers={"Origin":"http://127.0.0.1:8765","Sec-Fetch-Site":"same-origin"})
 
     def test_auth_csrf_host_and_headers(self):
-        for path in ("/","/licenses","/operations","/complaints","/reservations","/license/abcd"):
+        for path in ("/","/licenses","/operations","/complaints","/reservations","/printers","/license/abcd"):
             self.assertEqual(self.client.get(path).headers["location"],"/login")
         self.assertEqual(self.client.post("/action",data={"action":"issue"}).status_code,303)
         self.assertEqual(self.client.get("/login",headers={"host":"example.com"}).status_code,403)
@@ -111,6 +111,56 @@ class AdminTests(unittest.TestCase):
         duplicate=self.action(**payload)
         self.assertIn("Zamówienie ma już kod",duplicate.text)
         self.assertEqual(len(self.service.list_keys()),1)
+
+    def test_printer_catalog_private_actions_and_one_time_key(self):
+        self.login()
+        page=self.client.get("/printers").text
+        self.assertIn("Epson L3160",page)
+        for label in ("Dodana","Testowana","Przetestowana"):
+            self.assertIn(f">{label}<",page)
+        self.assertNotIn("Wymaga ponownego testu",page)
+        self.assertNotIn(">Zweryfikowana<",page)
+        self.assertIn("Epson L3160",self.client.get("/printers?state=verified").text)
+        r=self.action("/printers",action="printer_add",model="Epson L3150 Series",note="<script>alert(1)</script>")
+        self.assertIn("Epson L3150",r.text)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;",r.text)
+        self.assertNotIn("<script>alert(1)</script>",r.text)
+        r=self.action("/printers",action="printer_enable",model="L3150",confirm="yes")
+        self.assertIn("nie ma aktualnego potwierdzenia",r.text)
+        r=self.action("/printers",action="printer_pilot",model="L3150",serial="TEST000001",confirm="yes")
+        self.assertIn("Kod testu fizycznego",r.text)
+        self.assertIn("Epson L3150",self.client.get("/printers?state=pilot").text)
+        self.assertNotIn("Epson L3150",self.client.get("/printers?state=added").text)
+        key=re.search(r'PSC-L-[A-Za-z0-9_-]{43}',r.text)[0]
+        self.assertNotIn(key,self.client.get("/printers").text)
+        self.assertEqual(self.service.balance(key)["credits_remaining"],1)
+        r=self.action("/printers",action="printer_cancel",model="L3150",confirm="yes")
+        self.assertIn("Anulowano test",r.text)
+        self.assertIn("Epson L3150",self.client.get("/printers?state=added").text)
+        with self.assertRaises(ApiError):
+            self.service.balance(key)
+        from printer_license.api import create_app as api
+        with TestClient(api(self.service)) as public:
+            self.assertEqual(public.get("/printers").status_code,404)
+
+    def test_issue_diagnostic_and_revoke_without_customer_order(self):
+        self.login()
+        self.assertIn("Wystaw klucz diagnostyczny",self.client.get("/licenses").text)
+        response=self.action(action="issue_diagnostic",label="read-only")
+        key=re.search(r'PSC-D-[A-Za-z0-9_-]{43}',response.text)[0]
+        record=self.service.balance(key)
+        self.assertEqual(record["kind"],"diagnostic")
+        self.assertEqual(record["credits"],0)
+        listing=self.client.get("/licenses?kind=diagnostic&state=active").text
+        self.assertIn("read-only",listing)
+        self.assertNotIn(key,listing)
+        self.assertNotIn("read-only",self.client.get("/licenses?kind=live").text)
+        detail="/license/"+record["license_id"]
+        self.assertNotIn("Zgłoś zwrot",self.client.get(detail).text)
+        self.assertNotIn("Doładuj licencję",self.client.get(detail).text)
+        self.action(detail,action="revoke",license_id=record["license_id"],confirm="yes")
+        with self.assertRaises(ApiError):
+            self.service.balance(key)
 
     def test_topup_and_revoke(self):
         key=self.service.issue_key("sandbox",1)
@@ -218,7 +268,7 @@ class AdminTests(unittest.TestCase):
             self.assertEqual([tuple(r) for r in rows],[(2,"issued_key"),(0,"return_requested"),(0,"return_completed")])
         copy=snapshot(self.service.db,self.service.db.with_name("backup.sqlite3"))
         with sqlite3.connect(copy) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],2)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],5)
             self.assertEqual(db.execute("SELECT state FROM admin_returns WHERE license_id=?",(lid,)).fetchone()[0],"completed")
 
     def test_return_of_exhausted_or_manually_inactive_license(self):
