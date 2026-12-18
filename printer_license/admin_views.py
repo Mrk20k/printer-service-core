@@ -22,7 +22,7 @@ def billing_label(value):
 
 
 def badge(value, label=None):
-    style = {"held":"amber","settled":"green","released":"blue","live":"blue","sandbox":"gray","active":"green","revoked":"gray"}.get(value,"gray")
+    style = {"held":"amber","settled":"green","released":"blue","live":"blue","sandbox":"gray","active":"green","revoked":"gray","realized":"blue","return":"amber","pending":"amber","completed":"green"}.get(value,"gray")
     return f'<span class="badge {style}">{e(label if label is not None else billing_label(value))}</span>'
 
 
@@ -42,7 +42,7 @@ def layout(title, page, content, csrf=None):
     if csrf is None:
         body = '<main class="login-wrap">'+content+'</main>'
     else:
-        nav = [("overview","/","Przegląd"),("licenses","/licenses","Licencje"),("operations","/operations","Operacje"),("complaints","/complaints","Reklamacje")]
+        nav = [("overview","/","Przegląd"),("licenses","/licenses","Licencje"),("operations","/operations","Operacje"),("complaints","/complaints","Reklamacje"),("reservations","/reservations","Nieudane resety")]
         links = "".join(f'<a href="{url}" class="{"selected" if page==key or page=="license" and key=="licenses" else ""}">{name}</a>' for key,url,name in nav)
         body = f'<aside><div class="brand"><div class="brand-mark">P</div><div>Printer Service<small>Panel administratora</small></div></div><nav>{links}</nav><div class="aside-bottom"><span class="local-dot"></span> Dostęp lokalny{form_start(csrf,"logout")}<button class="logout">Wyloguj</button></form></div></aside><main class="workspace"><header class="topbar"><span>Printer Pampers Reset</span><span class="local-tag">Administrator</span></header><div class="content">{content}</div></main>'
     return f'<!doctype html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{e(title)} — Printer Service</title><link rel="stylesheet" href="/style.css"><script defer src="/admin.js"></script></head><body>{body}</body></html>'
@@ -87,24 +87,81 @@ def issued_card(issued):
     <p class="muted">Użycia: {e(issued["credits"])} · {e(issued["kind"])} · Zamówienie: {e(issued["order_ref"])}</p>{license_link(issued["license_id"],"Pokaż szczegóły licencji")}</section>'''
 
 
+# Return takes precedence over manual deactivation, then automatic utilization.
+# A reserved credit is not a successful reset until it has been settled.
+LICENSE_STATUS_SQL = """CASE WHEN ar.license_id IS NOT NULL THEN 'return'
+ WHEN l.active=0 THEN 'revoked'
+ WHEN l.credits=0 AND NOT EXISTS (
+   SELECT 1 FROM operations o JOIN reservations r ON r.operation_id=o.id
+   WHERE o.license_id=l.id AND r.state='held'
+ ) THEN 'realized' ELSE 'active' END"""
 LICENSE_SQL = """SELECT l.id,l.kind,l.credits,l.active,l.label,l.created,ord.reference AS order_ref,
  (SELECT count(*) FROM operations o JOIN reservations r ON r.operation_id=o.id WHERE o.license_id=l.id AND r.state='held') AS reserved,
- (SELECT count(*) FROM operations o JOIN reservations r ON r.operation_id=o.id WHERE o.license_id=l.id AND r.state='settled') AS spent
- FROM licenses l LEFT JOIN orders ord ON ord.license_id=l.id"""
+ (SELECT count(*) FROM operations o JOIN reservations r ON r.operation_id=o.id WHERE o.license_id=l.id AND r.state='settled') AS spent,
+ ar.state AS return_state,ar.reason AS return_reason,ar.created AS return_created,
+ ar.completed AS return_completed,ar.completion_note,
+ """+LICENSE_STATUS_SQL+""" AS license_status
+ FROM licenses l LEFT JOIN orders ord ON ord.license_id=l.id
+ LEFT JOIN admin_returns ar ON ar.license_id=l.id"""
+LICENSE_LABELS = {"active":"Aktywna","realized":"Zrealizowana","return":"Zwrot","revoked":"Nieaktywna"}
+RETURN_LABELS = {"pending":"Niezrealizowana","completed":"Zrealizowana"}
+
 OP_SQL = """SELECT o.id,o.license_id,o.mode,o.identity,o.state,o.created,o.issued_expires,o.verified_count,o.changed_count,
  r.state AS billing_state,r.reason AS billing_reason,r.verification,r.updated,ord.reference AS order_ref
  FROM operations o LEFT JOIN reservations r ON r.operation_id=o.id LEFT JOIN orders ord ON ord.license_id=o.license_id"""
 
 
 def license_rows(rows):
-    return [[license_link(r["id"],r["order_ref"] or r["label"] or r["id"][:12])+
+    result = []
+    for r in rows:
+        status = badge(r["license_status"], LICENSE_LABELS[r["license_status"]])
+        if r["return_state"]:
+            status += f'<small class="under">{e(RETURN_LABELS[r["return_state"]])}</small>'
+        result.append([license_link(r["id"],r["order_ref"] or r["label"] or r["id"][:12])+
              f'<small class="under mono">{e(r["id"][:12])}</small>',
-             badge(r["kind"],"LIVE" if r["kind"]=="live" else "Sandbox"),
-             badge("active" if r["active"] else "revoked","Aktywna" if r["active"] else "Nieaktywna"),
-             str(r["credits"]),str(r["reserved"]),str(r["spent"]),date(r["created"])] for r in rows]
+             badge(r["kind"],"LIVE" if r["kind"]=="live" else "Sandbox"),status,
+             str(r["credits"]),str(r["reserved"]),str(r["spent"]),date(r["created"]),
+             f'<a href="/license/{e(r["id"])}">Szczegóły</a>'])
+    return result
 
 
-LICENSE_HEAD = ["Licencja / zamówienie","Typ","Status","Dostępne","Rezerwacje","Zużyte","Utworzono"]
+LICENSE_HEAD = ["Licencja / zamówienie","Typ","Status","Pozostałe","Rezerwacje","Zużyte","Utworzono",""]
+
+
+def return_request_form(r, csrf):
+    return f'''<section class="panel" id="return-panel"><h2>Zgłoś zwrot</h2>
+    <p class="muted">Dodaj reklamację dotyczącą tej licencji. Kod zostanie zablokowany dla kolejnych resetów, a saldo i historia pozostaną zachowane. Zwrot środków wykonujesz oddzielnie. Wcześniej wydanych poleceń nie można cofnąć.</p>
+    {form_start(csrf,"request_return",license_id=r["id"])}
+    <label>Powód zwrotu<input name="reason" maxlength="500" required placeholder="np. klient zrezygnował z zakupu"></label>
+    <label class="check"><input type="checkbox" name="confirm" value="yes" required> Potwierdzam zgłoszenie zwrotu i blokadę dalszego korzystania z kodu.</label>
+    <button class="danger">Zgłoś zwrot</button></form></section>'''
+
+
+def return_completion_form(r, csrf):
+    return f'''<details><summary>Rozpatrz zwrot</summary>{form_start(csrf,"complete_return",license_id=r["id"])}
+        <label>Notatka (opcjonalna)<input name="completion_note" maxlength="500" placeholder="np. zwrot potwierdzony na Allegro"></label>
+        <label class="check"><input type="checkbox" name="confirm" value="yes" required> Potwierdzam, że zwrot środków został obsłużony poza panelem.</label>
+        <button class="primary">Oznacz jako zrealizowaną</button></form></details>'''
+
+
+def return_rows(rows, csrf):
+    result=[]
+    for r in rows:
+        amounts = f'Pozostałe: {e(r["credits"])}<small class="under">Zużyte: {e(r["spent"])} · Rezerwacje: {e(r["reserved"])}</small>'
+        status = badge(r["return_state"], RETURN_LABELS[r["return_state"]])
+        if r["return_completed"] is not None:
+            status += f'<small class="under">{date(r["return_completed"])}</small>'
+        if r["completion_note"]:
+            status += f'<small class="under">{e(r["completion_note"])}</small>'
+        result.append([license_link(r["id"],r["order_ref"] or r["label"]) +
+                       f'<small class="under mono">{e(r["id"][:12])}</small>',
+                       badge(r["kind"],"LIVE" if r["kind"]=="live" else "Sandbox"),
+                       date(r["return_created"]),e(r["return_reason"]),amounts,status,
+                       return_completion_form(r,csrf) if r["return_state"]=="pending" else "—"])
+    return result
+
+
+RETURN_HEAD = ["Licencja / zamówienie","Typ","Zgłoszono","Powód","Użycia","Status reklamacji","Obsługa"]
 
 
 def op_rows(rows, csrf, actions=False):
@@ -166,6 +223,9 @@ def render(service, page, csrf, query, *, license_id="", issued=None, message=""
             recent = db.execute(OP_SQL+" ORDER BY o.created DESC,o.id LIMIT 8").fetchall()
             content = heading("Przegląd","Stan licencji i rozliczeń",'<a class="button primary" href="/licenses">+ Wystaw kod</a>')+prefix
             content += '<div class="stats">'+stat("Wystawione licencje",sums["n"],"LIVE i sandbox")+stat("Dostępne użycia",sums["available"],"Aktywne licencje")+stat("Rozliczone użycia",counts.get("settled",0),"LIVE i sandbox")+stat("Rezerwacje",counts.get("held",0),"W tym oczekujące na weryfikację")+'</div>'
+            pending = db.execute("SELECT COUNT(*) FROM admin_returns WHERE state='pending'").fetchone()[0]
+            if pending:
+                content += f'<section class="panel"><div class="section-head"><h2>Zwroty do obsługi: {e(pending)}</h2><a href="/complaints?state=pending">Przejdź do reklamacji →</a></div></section>'
             content += '<section class="panel"><div class="section-head"><h2>Ostatnie operacje</h2><a href="/operations">Wszystkie operacje →</a></div>'+table(OP_HEAD,op_rows(recent,csrf),"Brak operacji.")+'</section>'
         elif page == "licenses":
             p = page_number(query)
@@ -174,28 +234,48 @@ def render(service, page, csrf, query, *, license_id="", issued=None, message=""
             params = [q,q]
             if kind in ("live","sandbox"):
                 where.append("l.kind=?"); params.append(kind)
-            if state in ("active","revoked"):
-                where.append("l.active=?"); params.append(int(state=="active"))
+            if state in LICENSE_LABELS:
+                where.append("("+LICENSE_STATUS_SQL+")=?"); params.append(state)
             rows = db.execute(LICENSE_SQL+" WHERE "+" AND ".join("("+x+")" for x in where)+" ORDER BY l.created DESC,l.id LIMIT ? OFFSET ?", (*params,PAGE_SIZE+1,(p-1)*PAGE_SIZE)).fetchall()
             content = heading("Licencje","Wystawiaj kody i kontroluj saldo klientów.")+prefix+issue_form(csrf)
-            content += '<section class="panel"><h2>Wystawione licencje</h2>'+filters("/licenses",query,[("kind","Typ",[("","Wszystkie"),("live","LIVE"),("sandbox","Sandbox")]),("state","Status",[("","Wszystkie"),("active","Aktywna"),("revoked","Nieaktywna")])],"Zamówienie, etykieta lub ID")+table(LICENSE_HEAD,license_rows(rows[:PAGE_SIZE]),"Brak pasujących licencji.")+pagination("/licenses",query,p,len(rows)>PAGE_SIZE)+'</section>'
-        elif page in ("operations","complaints"):
+            content += '<section class="panel"><h2>Wystawione licencje</h2>'+filters("/licenses",query,[("kind","Typ",[("","Wszystkie"),("live","LIVE"),("sandbox","Sandbox")]),("state","Status",[("","Wszystkie"),("active","Aktywna"),("realized","Zrealizowana"),("return","Zwrot"),("revoked","Nieaktywna")])],"Zamówienie, etykieta lub ID")+table(LICENSE_HEAD,license_rows(rows[:PAGE_SIZE]),"Brak pasujących licencji.")+pagination("/licenses",query,p,len(rows)>PAGE_SIZE)+'</section>'
+        elif page == "complaints":
+            p = page_number(query)
+            q,kind,state = query.get("q","")[:128].lower(),query.get("kind",""),query.get("state","")
+            where = ["ar.license_id IS NOT NULL","(instr(lower(l.id||' '||l.label||' '||coalesce(ord.reference,'')||' '||ar.reason),?)>0 OR ?='')"]
+            params = [q,q]
+            if kind in ("live","sandbox"):
+                where.append("l.kind=?"); params.append(kind)
+            if state in RETURN_LABELS:
+                where.append("ar.state=?"); params.append(state)
+            rows = db.execute(LICENSE_SQL+" WHERE "+" AND ".join(where)+" ORDER BY ar.created DESC,l.id LIMIT ? OFFSET ?",(*params,PAGE_SIZE+1,(p-1)*PAGE_SIZE)).fetchall()
+            counts = dict(db.execute("SELECT state,count(*) FROM admin_returns GROUP BY state"))
+            content = heading("Reklamacje","Ręcznie zgłoszone zwroty licencji i historia ich obsługi.",
+                              '<a class="button primary" href="/licenses">+ Dodaj reklamację (wybierz licencję)</a>')+prefix
+            content += '<div class="stats return-stats">'+stat("Niezrealizowane",counts.get("pending",0))+stat("Zrealizowane",counts.get("completed",0))+'</div>'
+            content += '<section class="panel"><h2>Zwroty licencji</h2>'+filters("/complaints",query,[
+                ("kind","Typ",[("","Wszystkie"),("live","LIVE"),("sandbox","Sandbox")]),
+                ("state","Status reklamacji",[("","Wszystkie"),("pending","Niezrealizowana"),("completed","Zrealizowana")])],
+                "Zamówienie, etykieta, ID lub powód")+table(RETURN_HEAD,return_rows(rows[:PAGE_SIZE],csrf),"Brak zgłoszonych zwrotów.")+pagination("/complaints",query,p,len(rows)>PAGE_SIZE)+'</section>'
+            content += '<p class="muted">Nieudane lub przerwane resety? <a href="/reservations">Przejdź do nieudanych resetów →</a></p>'
+        elif page in ("operations","reservations"):
             p = page_number(query)
             q,kind,state = query.get("q","")[:128].lower(),query.get("kind",""),query.get("state","")
             where=["(instr(lower(o.id||' '||o.license_id||' '||o.identity||' '||coalesce(ord.reference,'')),?)>0 OR ?='')"]; params=[q,q]
             if kind in ("live","sandbox"):
                 where.append("o.mode=?"); params.append(kind)
-            if page=="complaints":
+            reservations = page=="reservations"
+            if reservations:
                 where.append("r.state='held' AND r.legacy=0")
             elif state in ("held","settled","released","none"):
                 where.append("coalesce(r.state,'none')=?"); params.append(state)
             rows = db.execute(OP_SQL+" WHERE "+" AND ".join(where)+" ORDER BY o.created DESC,o.id LIMIT ? OFFSET ?",(*params,PAGE_SIZE+1,(p-1)*PAGE_SIZE)).fetchall()
-            complaints = page=="complaints"
-            content = heading("Reklamacje" if complaints else "Operacje","Oczekujące rezerwacje. Zwrot dopiero po sprawdzeniu wyniku." if complaints else "Historia prób resetowania i stan rozliczeń.")+prefix
+            content = heading("Nieudane resety" if reservations else "Operacje",
+                              "Nieudane lub jeszcze niepotwierdzone próby resetowania. Zwrot użycia dopiero po sprawdzeniu wyniku." if reservations else "Historia prób resetowania i stan rozliczeń.")+prefix
             opts = [("kind","Tryb",[("","Wszystkie"),("live","LIVE"),("sandbox","Sandbox")])]
-            if not complaints:
+            if not reservations:
                 opts.append(("state","Rozliczenie",[("","Wszystkie"),("held","Zarezerwowane"),("settled","Rozliczone"),("released","Zwrócone"),("none","Bez obciążenia")]))
-            content += '<section class="panel">'+filters("/"+page,query,opts,"Drukarka, numer seryjny, zamówienie lub ID")+table(OP_HEAD+(["Decyzja"] if complaints else []),op_rows(rows[:PAGE_SIZE],csrf,complaints),"Brak pasujących operacji.")+pagination("/"+page,query,p,len(rows)>PAGE_SIZE)+'</section>'
+            content += '<section class="panel">'+filters("/"+page,query,opts,"Drukarka, numer seryjny, zamówienie lub ID")+table(OP_HEAD+(["Decyzja"] if reservations else []),op_rows(rows[:PAGE_SIZE],csrf,reservations),"Brak pasujących operacji.")+pagination("/"+page,query,p,len(rows)>PAGE_SIZE)+'</section>'
         else:
             row = db.execute(LICENSE_SQL+" WHERE l.id=?", (license_id,)).fetchone()
             if row is None:
@@ -207,8 +287,12 @@ def render(service, page, csrf, query, *, license_id="", issued=None, message=""
                 content = '<a href="/licenses">← Licencje</a>'+heading(r["order_ref"] or r["label"] or "Szczegóły licencji",r["id"])+prefix
                 if r["label"]:
                     content += f'<p class="muted license-label">Etykieta: {e(r["label"])}</p>'
-                content += '<div class="stats">'+stat("Dostępne",r["credits"])+stat("Zarezerwowane",r["reserved"])+stat("Zużyte",r["spent"])+stat("Status","Aktywna" if r["active"] else "Nieaktywna",r["kind"])+'</div>'
-                if r["active"]:
+                content += '<div class="stats">'+stat("Pozostałe",r["credits"])+stat("Zarezerwowane",r["reserved"])+stat("Zużyte",r["spent"])+stat("Status",LICENSE_LABELS[r["license_status"]],r["kind"])+'</div>'
+                if r["return_state"]:
+                    content += '<section class="panel"><h2>Reklamacja licencji</h2>'+badge(r["return_state"],RETURN_LABELS[r["return_state"]])+f'<p class="muted">Zgłoszono: {date(r["return_created"])} · Powód: {e(r["return_reason"])}</p><p><a href="/complaints?q={e(r["id"])}">Przejdź do reklamacji →</a></p></section>'
+                else:
+                    content += return_request_form(r,csrf)
+                if r["active"] and not r["return_state"]:
                     content += f'<div class="two"><section class="panel"><h2>Doładuj licencję</h2>{form_start(csrf,"topup",license_id=license_id)}<label>Dodatkowe użycia<input type="number" name="credits" min="1" max="100000" value="1" required></label><button class="primary">Dodaj użycia</button></form></section><section class="panel"><h2>Dezaktywuj licencję</h2>{form_start(csrf,"revoke",license_id=license_id)}<label class="check"><input type="checkbox" name="confirm" value="yes" required> Blokuj dalsze korzystanie z kodu. Istniejące rezerwacje pozostają do rozliczenia.</label><button class="danger">Dezaktywuj</button></form></section></div>'
                 content += '<section class="panel"><h2>Ostatnie operacje tej licencji</h2>'+table(OP_HEAD,op_rows(ops,csrf),"Nie wykonano operacji.")+'</section>'
                 content += '<section class="panel"><h2>Historia zmian salda (ostatnie 100 wpisów)</h2>'+table(["Data","Zmiana salda","Powód","Operacja"],[[date(x["created"]),e(f'{x["delta"]:+d}'),e(x["reason"]),e(x["operation_id"] or "—")] for x in ledger],"Brak zmian.")+'</section>'
