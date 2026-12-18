@@ -29,11 +29,17 @@ ST2 = HEADER + len(ST2_PAYLOAD).to_bytes(2,"little") + ST2_PAYLOAD
 
 class FakeNative:
     """Respond with D4 rev 0x20 packets, fragmented across native reads."""
-    def __init__(self, path, *, fail=None, identity=USB_ID, di_serial=SERIAL):
+    def __init__(self, path, *, fail=None, identity=USB_ID, di_serial=SERIAL,
+                 duplicate_ids=0, status_reply=ST2, empty_before_reads=0):
         self.path=path
         self.fail=fail
         self.identity=identity
         self.di_serial=di_serial
+        self.duplicate_ids=duplicate_ids
+        self.status_reply=status_reply
+        self.empty_before_reads=empty_before_reads
+        self.empty_reads_remaining=empty_before_reads
+        self.last_di=None
         self.rx=b""
         self.tx=[]
         self.closed=False
@@ -45,6 +51,9 @@ class FakeNative:
         if operation=="ieee1284":
             return (len(self.identity)+2).to_bytes(2,"big")+self.identity+b"\0"
         if operation=="read":
+            if self.empty_reads_remaining:
+                self.empty_reads_remaining-=1
+                return b""
             result,self.rx=self.rx[:3],self.rx[3:]  # fragmented headers and payloads
             return result
         assert operation=="write"
@@ -70,8 +79,13 @@ class FakeNative:
                 response=b"@EJL ID\r\n"+self.identity
                 if self.di_serial:
                     response+=b"SN:"+self.di_serial+b";"
+                self.last_di=response
             elif payload==command(b"st",b"\x01"):
-                response=ST2
+                for _ in range(self.duplicate_ids):
+                    self.rx+=D4Link.protocol.encode(self.last_di,*header.cid,credit=1)
+                response=self.status_reply
+                if response is None:
+                    return len(data)
             elif payload[:2]==b"||" and payload[6]==65:
                 address=int.from_bytes(payload[9:],"little")
                 response=f"@BDC PS EE:{address:04X}22;".encode()
@@ -82,9 +96,9 @@ class FakeNative:
 
 
 class TransportTests(unittest.TestCase):
-    def make(self, *, fail=None, path=PATH, identity=USB_ID, di_serial=SERIAL, trace=None):
+    def make(self, *, fail=None, path=PATH, identity=USB_ID, di_serial=SERIAL, trace=None, **options):
         trace=trace or Trace("usb")
-        native=FakeNative(path,fail=fail,identity=identity,di_serial=di_serial)
+        native=FakeNative(path,fail=fail,identity=identity,di_serial=di_serial,**options)
         pipe_factory=lambda i,t:UsbPrintPipe(i,t,open_native=lambda p:native)
         return native,trace,lambda i,t:UsbPrintTransport(i,t,pipe_factory=pipe_factory)
 
@@ -121,6 +135,55 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(t.identify().serial,SERIAL.decode())
         self.assertTrue(any(x["kind"]=="status" for x in trace.samples))
         t.close()
+
+    def test_sx235_duplicate_identity_then_status(self):
+        # The real 0.15.0 report contained identical @EJL ID replies for di
+        # and st. Simulate a later correct ST2 without resending the request.
+        native,trace,factory=self.make(di_serial=b"",duplicate_ids=2)
+        t=factory(Interface.from_path(PATH),trace)
+        self.assertEqual(t.identify().serial,SERIAL.decode())
+        samples=[bytes.fromhex(x["hex"]) for x in trace.samples if x["kind"]=="status"]
+        self.assertEqual(samples,[native.last_di,native.last_di,ST2])
+        self.assertEqual([e["result"] for e in trace.usbprint_events if e["stage"]=="status"],
+                         ["error","error","ok"])
+        self.assertEqual(sum(p[6:]==command(b"st",b"\x01") for p in native.tx),1)
+        t.close()
+        validate(trace.body(reason="usbprint_probe"))
+
+    def test_duplicate_only_never_invents_serial_or_status(self):
+        for duplicates in (1,4):
+            with self.subTest(duplicates=duplicates):
+                native,trace,factory=self.make(di_serial=b"",duplicate_ids=duplicates,status_reply=None)
+                t=factory(Interface.from_path(PATH),trace)
+                with self.assertRaises(ServiceError):
+                    t.identify()
+                t.close()
+                self.assertTrue(native.closed)
+                self.assertTrue(all(e["result"]=="error" for e in trace.usbprint_events
+                                    if e["stage"]=="status"))
+                self.assertIsNone(trace.device)
+                self.assertEqual(sum(p[6:]==command(b"st",b"\x01") for p in native.tx),1)
+                validate(trace.body(reason="usbprint_probe"))
+
+    def test_unrelated_response_is_never_accepted_as_status(self):
+        native,trace,factory=self.make(di_serial=b"",status_reply=b"@BDC INVALID")
+        t=factory(Interface.from_path(PATH),trace)
+        with self.assertRaises(ServiceError):
+            t.identify()
+        self.assertTrue(any(x["kind"]=="status" and bytes.fromhex(x["hex"])==b"@BDC INVALID"
+                            for x in trace.samples))
+        t.close()
+
+    def test_successful_empty_read_is_bounded(self):
+        native,trace,factory=self.make(empty_before_reads=2)
+        t=factory(Interface.from_path(PATH),trace)
+        self.assertEqual(t.identify().serial,SERIAL.decode())
+        t.close()
+        native,trace,factory=self.make(empty_before_reads=4)
+        with self.assertRaises(ServiceError):
+            factory(Interface.from_path(PATH),trace)
+        self.assertTrue(native.closed)
+        self.assertEqual(len(native.tx),1)
 
     def test_unsupported_pid_gets_id_but_no_d4(self):
         path=PATH.replace("0885","9999")

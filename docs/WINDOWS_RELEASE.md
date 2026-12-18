@@ -1,4 +1,4 @@
-# PaperReset – instalator testowy Windows (v0.15.0)
+# PaperReset – instalator testowy Windows (v0.15.1)
 
 Instalator jest testowy, bez podpisu Authenticode. Nie prosimy użytkowników o wyłączenie
 Defendera, SmartScreen, Smart App Control ani o dodawanie wyjątków. Zaufany podpis
@@ -55,7 +55,7 @@ py -3.12 -m venv .venv-build
 .\.venv-build\Scripts\python.exe packaging/windows/build.py
 ```
 
-Wynik: `dist/windows/PaperReset-Setup-0.15.0-x64.exe` i `dist/windows/release.json`.
+Wynik: `dist/windows/PaperReset-Setup-0.15.1-x64.exe` i `dist/windows/release.json`.
 Bundler PyInstaller musi pracować na Windows. Build wymaga identyfikowalnej wersji Git
 bez lokalnych zmian śledzonych plików. Powstaje też katalog `dist/windows/PaperReset`
 z aplikacją i informacjami licencyjnymi. Wersje zależności zapisano w `licenses/dependencies.txt`;
@@ -65,8 +65,8 @@ i pełny archiwum odpowiednich źródeł zależności).
 Sprawdź SHA-256 i status podpisu:
 
 ```powershell
-Get-FileHash .\dist\windows\PaperReset-Setup-0.15.0-x64.exe -Algorithm SHA256
-Get-AuthenticodeSignature .\dist\windows\PaperReset-Setup-0.15.0-x64.exe
+Get-FileHash .\dist\windows\PaperReset-Setup-0.15.1-x64.exe -Algorithm SHA256
+Get-AuthenticodeSignature .\dist\windows\PaperReset-Setup-0.15.1-x64.exe
 ```
 
 Na tym etapie oczekiwany jest `NotSigned`. Instalator testowy nie jest wydaniem

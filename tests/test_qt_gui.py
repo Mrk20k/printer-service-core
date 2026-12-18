@@ -218,6 +218,24 @@ class QtWorkflowTests(unittest.TestCase):
         self.assertEqual(json.loads(rows[0]["payload"])["reason"],"no_device")
         self.assertEqual(self.printer.write_count,0)
 
+    def test_usbprint_open_but_identity_unconfirmed(self):
+        import json
+        code=self.service.issue_key("diagnostic",0)
+        def partially_detected(*, trace=None):
+            trace.usbprint("channel_open","ok",pid="0885",mi="01")
+            trace.usbprint("identify","ok",pid="0885",mi="01")
+            trace.usbprint("status","error",pid="0885",mi="01")
+            return []
+        self.usb.side_effect=partially_detected
+        self.load(code)
+        self.assertIn("otwarto kanał serwisowy USB",self.window.status.text())
+        self.assertIn("Nie udało się potwierdzić",self.window.status.text())
+        self.assertFalse(self.window.reset.isEnabled())
+        with self.service._tx() as db:
+            row,=db.execute("SELECT payload FROM diagnostic_failures").fetchall()
+            self.assertEqual(json.loads(row[0])["reason"],"usbprint_probe")
+        self.assertEqual(self.printer.write_count,0)
+
     def test_missing_printer_can_refresh_without_reentering_key(self):
         with patch.object(self.service, "prepare", wraps=self.service.prepare) as prepare:
             self.load(self.live)

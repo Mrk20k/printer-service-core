@@ -12,7 +12,7 @@ import time
 from uuid import UUID
 
 from .models import ServiceError
-from .protocol import command, parse_identity
+from .protocol import command, parse_identity, parse_read
 from .profiles import normalize
 from .status import decode_st2
 
@@ -23,6 +23,8 @@ MAX_DEVICES = 8
 TIMEOUT_MS = 2500
 MAX_FRAME = 4096
 MAX_SESSION = 45
+MAX_EMPTY_READS = 3
+MAX_DUPLICATE_IDENTITIES = 3
 D4_ENTER_REPLY = bytes.fromhex("000000080100c500")
 
 
@@ -257,6 +259,7 @@ class UsbPrintPipe:
         # Supply exactly one complete D4 frame to existing ReInkPy; USB
         # packets can split a header or coalesce several D4 frames.
         try:
+            empty_reads = 0
             while True:
                 if len(self.buffer) >= 6:
                     length = int.from_bytes(self.buffer[2:4], "big")
@@ -273,7 +276,14 @@ class UsbPrintPipe:
                         return frame
                 data = self._transfer("read", 512)
                 if not data:
-                    raise ServiceError("USBPRINT: pusta odpowiedź D4.")
+                    # An empty successful native read is not a D4 frame.
+                    # Allow bounded zero-length reads, never retry a write
+                    # or a Windows I/O error.
+                    empty_reads += 1
+                    if empty_reads > MAX_EMPTY_READS:
+                        raise ServiceError("USBPRINT: pusta odpowiedź D4.")
+                    continue
+                empty_reads = 0
                 self.buffer.extend(data)
                 if len(self.buffer) > MAX_FRAME + 512:
                     raise ServiceError("USBPRINT: przekroczono limit odpowiedzi.")
@@ -331,11 +341,51 @@ class UsbPrintTransport:
         stage = {"di":"identify", "st":"status", "||":"eeprom"}[frame[:2].decode("ascii")]
         self.pipe.stage = stage
         try:
-            raw = self.channel(frame)
-            if not isinstance(raw, bytes) or not raw:
-                raise ServiceError("USBPRINT: brak odpowiedzi EPSON-CTRL.")
-            self.pipe.event(stage, "ok")
-            return raw
+            # Channel.__call__ does not verify that send succeeded. Do not
+            # accept a previous reply when the protocol granted no TX credit.
+            if self.channel.send(frame) is None:
+                raise ServiceError("USBPRINT: brak kredytu transmisji D4.")
+            raw = self.channel.retreive()
+            for attempt in range(MAX_DUPLICATE_IDENTITIES + 1):
+                if not isinstance(raw, bytes) or not raw:
+                    raise ServiceError("USBPRINT: brak odpowiedzi EPSON-CTRL.")
+                if stage == "status":
+                    try:
+                        decode_st2(raw)
+                    except ServiceError:
+                        if self.trace is not None:
+                            self.trace.capture("status", raw)
+                        # SX235 hardware has returned the exact previous di
+                        # response in place of ST2. Only skip that known
+                        # duplicate; do not treat arbitrary data as status.
+                        if (raw != self.last_identity_response
+                                or attempt == MAX_DUPLICATE_IDENTITIES):
+                            raise
+                        self.pipe.event(stage, "error")
+                        # Wait for the outstanding reply without sending st
+                        # again or flushing the stream. Native I/O deadlines
+                        # and the finite duplicate limit bound this wait.
+                        raw = self.channel.retreive()
+                        continue
+                elif stage == "identify":
+                    ident = parse_identity(raw)
+                    if (ident.manufacturer.upper() != "EPSON"
+                            or not ident.model
+                            or _model(self.interface.pid, ident.model) !=
+                               _model(self.interface.pid, self.pipe.identity.model)):
+                        if self.trace is not None:
+                            self.trace.capture("identity", raw)
+                        raise ServiceError("USBPRINT: nieprawidłowa tożsamość D4.")
+                else:
+                    address = int.from_bytes(frame[9:], "little")
+                    try:
+                        parse_read(raw, address, len(frame)-9)
+                    except ServiceError:
+                        if self.trace is not None:
+                            self.trace.capture("eeprom", raw, address)
+                        raise
+                self.pipe.event(stage, "ok")
+                return raw
         except Exception as exc:
             self.pipe.event(stage, "error", exc)
             raise ServiceError("USBPRINT: nie udało się odczytać danych.") from exc
@@ -356,6 +406,7 @@ class UsbPrintTransport:
                 self.trace.capture("status", raw)
             serial = decode_st2(raw)["serial_ascii"]
             if not serial:
+                self.pipe.event("identify", "error")
                 raise ServiceError("USBPRINT: brak potwierdzonego numeru seryjnego.")
             ident = replace(ident, serial=serial)
         return replace(ident, model=model)

@@ -362,13 +362,15 @@ class Window(QWidget):
                 raise
             delivery=None
             detected = bool(trace and any(event["pid"] is not None for event in trace.usbprint_events))
+            d4_open = bool(trace and any(event["stage"]=="channel_open" and event["result"]=="ok"
+                                         for event in trace.usbprint_events))
             if diagnostic and (not result.devices or detected):
                 delivery=self.controller.diagnostic_failure(settings,trace,unavailable=result.unavailable,
-                    **({"reason":"usbprint_probe"} if result.devices and detected else {}))
-            return result,delivery,detected
+                    **({"reason":"usbprint_probe"} if detected else {}))
+            return result,delivery,detected,d4_open
 
         def done(data):
-            result,delivery,detected=data
+            result,delivery,detected,d4_open=data
             devices = result.devices
             selected = preferred_device(devices, pending=self.pending)
             self.printers.blockSignals(True)
@@ -389,7 +391,11 @@ class Window(QWidget):
             else:
                 message = ("Nie znaleziono drukarki. Podłącz ją kablem USB lub upewnij się, że komputer "
                            "i drukarka są w tej samej sieci Wi-Fi. Następnie kliknij Odśwież.")
-                if detected:
+                if d4_open:
+                    message = ("Wykryto drukarkę Epson i otwarto kanał serwisowy USB. "
+                               "Nie udało się potwierdzić jej tożsamości lub statusu. "
+                               "Zamknij inne narzędzia Epson i kliknij Odśwież.")
+                elif detected:
                     message = ("Wykryto interfejs USBPRINT Epson, lecz nie potwierdzono sesji serwisowej D4. "
                                "Zamknij inne narzędzia Epson, sprawdź połączenie i kliknij Odśwież.")
                 if result.unavailable:
