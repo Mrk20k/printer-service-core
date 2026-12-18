@@ -1,0 +1,65 @@
+name: Windows test installer
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/printer-catalog]
+    paths:
+      - 'packaging/windows/**'
+      - 'printer_core/**'
+      - 'printer_license/**'
+      - 'reinkpy/**'
+      - 'pyproject.toml'
+      - '.github/workflows/windows-installer.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          choco install nsis --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed' }
+      - name: Build and verify Windows bundle
+        shell: pwsh
+        run: |
+          python -m venv .venv-build
+          .\.venv-build\Scripts\python.exe -m pip install -r packaging/windows/requirements-build.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed' }
+          .\.venv-build\Scripts\python.exe packaging/windows/build.py
+          if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
+      - name: Test silent installation and uninstall
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist/windows/PaperReset-Setup-*-x64.exe | Select-Object -First 1
+          if (-not $setup) { throw 'Missing installer' }
+          $process = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Setup failed: $($process.ExitCode)" }
+          $app = "$env:LOCALAPPDATA\Programs\PaperReset\app\PaperReset.exe"
+          if (!(Test-Path $app)) { throw 'Installed app missing' }
+          $result = "$env:RUNNER_TEMP\paperreset-smoke.json"
+          $process = Start-Process -FilePath $app -ArgumentList '--self-test', ('"' + $result + '"') -Wait -PassThru
+          if ($process.ExitCode -ne 0) { Get-Content $result; throw 'Installed application smoke failed' }
+          $journal = "$env:LOCALAPPDATA\PaperReset\data\journals"
+          New-Item -ItemType Directory -Force $journal | Out-Null
+          Set-Content "$journal\ci-keep.txt" 'preserve'
+          $un = Start-Process -FilePath "$env:LOCALAPPDATA\Programs\PaperReset\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
+          if ($un.ExitCode -ne 0 -or (Test-Path $app) -or !(Test-Path "$journal\ci-keep.txt")) { throw 'Uninstall failed' }
+      - name: Save test artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PaperReset-Windows-x64-test
+          path: |
+            dist/windows/PaperReset-Setup-*-x64.exe
+            dist/windows/release.json
+          if-no-files-found: error
+          retention-days: 14

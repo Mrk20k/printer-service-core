@@ -20,3 +20,5 @@ dist/
 *.sqlite3-*
 *.key
 server.crt
+
+.venv-build/

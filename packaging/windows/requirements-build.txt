@@ -1,0 +1,5 @@
+PyInstaller>=6.12,<7
+PySide6-Essentials>=6.8,<7
+psutil>=5.9,<8
+pyusb>=1.2,<2
+libusb-package>=1.0,<2
