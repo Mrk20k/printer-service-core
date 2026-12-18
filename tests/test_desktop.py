@@ -145,3 +145,30 @@ class DesktopTests(unittest.TestCase):
             self.controller.apply(self.settings, plan, confirmed=True)
         self.assertEqual(self.counts(self.settings), (3, 0, 0))
         self.assertEqual(self.sim.write_count, 0)
+
+    def test_server_only_approval_for_new_model_without_client_model_list(self):
+        from unittest.mock import patch
+        # Artificial hardware fixture only; no new real printer is approved by this test.
+        self.printer.identity = replace(self.printer.identity, model="TEST-MODEL")
+        settings = replace(self.live, model="TEST-MODEL")
+        synthetic = replace(self.printer.profile, model="TEST-MODEL", aliases=("TEST-MODEL",))
+        mock_profiles = type("TestProfiles", (), {"get": lambda _self, identity: synthetic})()
+        self.server.profiles = mock_profiles
+        with self.assertRaisesRegex(ServiceError, "zweryfikowanych profili"):
+            self.controller.preview(settings)
+        # Emulate approval of a synthetic model exclusively on the server.
+        with patch("printer_license.service.VERIFIED_LIVE_MODELS", frozenset({"TEST-MODEL"})):
+            preview = self.controller.preview(settings, expected_serial=self.printer.identity.serial)
+            self.assertEqual(preview.device["model"], "TEST-MODEL")
+            self.assertGreater(preview.changed_count, 0)
+        self.assertEqual(self.printer.write_count, 0)
+        self.assertEqual(self.counts(self.live), (3, 0, 0))
+
+    def test_serial_changed_before_prepare_does_not_contact_profile_endpoint(self):
+        from unittest.mock import patch
+        with patch.object(self.server, "prepare", wraps=self.server.prepare) as prepare:
+            with self.assertRaisesRegex(ServiceError, "zmieniły"):
+                self.controller.preview(self.live, expected_serial="DIFFERENT")
+            prepare.assert_not_called()
+        self.assertEqual(self.printer.write_count, 0)
+        self.assertEqual(self.counts(self.live), (3, 0, 0))

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Qt offscreen UI tests; optional GUI dependencies required."""
 import os
+from dataclasses import replace
 from pathlib import Path
 import tempfile
 import time
@@ -44,6 +45,13 @@ class QtWorkflowTests(unittest.TestCase):
             self.path / "journals",
             api_factory=lambda server, key, **kw: DirectApi(self.service, key),
             transport_factory=lambda s: self.sim if s.transport == "sim" else self.printer)
+        # No test is allowed to enumerate this runner's actual network or USB.
+        usb_patch = patch("printer_license.gui.discover_usb", return_value=[])
+        wifi_patch = patch("printer_license.gui.discover_wifi", return_value=[])
+        self.usb = usb_patch.start()
+        self.wifi = wifi_patch.start()
+        self.addCleanup(wifi_patch.stop)
+        self.addCleanup(usb_patch.stop)
         self.store = PendingStore(self.path / "journals")
         self.window = Window(self.controller, self.store, "https://example.invalid", sandbox=True)
         self.window.show()
@@ -71,9 +79,9 @@ class QtWorkflowTests(unittest.TestCase):
     def select(self, mode):
         self.window.mode.setCurrentIndex(self.window.mode.findData(mode))
         self.wait()
-        self.assertFalse(self.window.reset.isEnabled())
-        self.window.printers.setCurrentIndex(1)
-        self.wait()
+        if self.window.printers.currentIndex() == 0 and self.window.printers.count() > 1:
+            self.window.printers.setCurrentIndex(1)
+            self.wait()
 
     def balance(self, key):
         return self.service.balance(key["key"])["credits_remaining"]
@@ -97,7 +105,7 @@ class QtWorkflowTests(unittest.TestCase):
     def test_real_selection_cancel_and_restart(self):
         self.load(self.live)
         self.assertEqual([self.window.mode.itemText(i) for i in range(1, self.window.mode.count())],
-                         ["USB", "Wi-Fi"])
+                         ["Automatyczne (USB / Wi-Fi)", "USB", "Wi-Fi"])
         dev = Device("snmp", self.printer.identity, "192.168.9.2")
         with patch("printer_license.gui.discover_wifi", return_value=[dev]):
             self.select("snmp")
@@ -161,3 +169,83 @@ class QtWorkflowTests(unittest.TestCase):
         self.assertFalse(self.window.reset.isEnabled())
         self.assertIsNone(self.window.remaining)
         self.assertFalse(self.window.mode.isEnabled())
+
+    def test_automatic_scan_selects_single_and_requests_server_profile_without_write(self):
+        dev = Device("snmp", self.printer.identity, "192.168.9.2")
+        self.wifi.return_value = [dev]
+        with patch.object(self.service, "prepare", wraps=self.service.prepare) as prepare:
+            self.load(self.live)
+            prepare.assert_called_once()
+            self.assertEqual(prepare.call_args.args[1]["device"]["model"], self.printer.identity.model)
+        self.usb.assert_called_once()
+        self.wifi.assert_called_once()
+        self.assertEqual(self.window.mode.currentData(), "auto")
+        self.assertEqual(self.window.selection(), dev)
+        self.assertTrue(self.window.reset.isEnabled())
+        self.assertEqual(self.printer.write_count, 0)
+        self.assertEqual(self.balance(self.live), 2)
+
+    def test_missing_printer_can_refresh_without_reentering_key(self):
+        with patch.object(self.service, "prepare", wraps=self.service.prepare) as prepare:
+            self.load(self.live)
+            self.assertFalse(self.window.reset.isEnabled())
+            self.assertIn("Nie znaleziono drukarki", self.window.status.text())
+            self.assertIn("USB", self.window.status.text())
+            self.assertIn("tej samej sieci Wi-Fi", self.window.status.text())
+            self.assertTrue(self.window.refresh.isEnabled())
+            prepare.assert_not_called()
+        self.usb.return_value = [Device("usb", self.printer.identity, usb_index=0)]
+        self.window.refresh.click(); self.wait()
+        self.assertTrue(self.window.reset.isEnabled())
+        self.assertEqual(self.balance(self.live), 2)
+        self.assertEqual(self.printer.write_count, 0)
+
+    def test_multiple_distinct_printers_require_choice(self):
+        self.usb.return_value = [Device("usb", self.printer.identity, usb_index=0)]
+        self.wifi.return_value = [Device("snmp", replace(self.printer.identity, serial="OTHER"), "192.168.9.3")]
+        with patch.object(self.service, "prepare", wraps=self.service.prepare) as prepare:
+            self.load(self.live)
+            self.assertIsNone(self.window.selection())
+            self.assertFalse(self.window.reset.isEnabled())
+            prepare.assert_not_called()
+            self.window.printers.setCurrentIndex(1); self.wait()
+            prepare.assert_called_once()
+            self.assertTrue(self.window.reset.isEnabled())
+        self.assertEqual(self.balance(self.live), 2)
+
+    def test_same_device_on_both_connections_prefers_usb(self):
+        usb = Device("usb", self.printer.identity, usb_index=0)
+        self.usb.return_value = [usb]
+        self.wifi.return_value = [Device("snmp", self.printer.identity, "192.168.9.2")]
+        self.load(self.live)
+        self.assertEqual(self.window.selection(), usb)
+        self.assertEqual(self.window.printers.count(), 3)
+        self.assertTrue(self.window.reset.isEnabled())
+        self.assertEqual(self.printer.write_count, 0)
+
+    def test_unsupported_model_identified_and_rejected_by_server(self):
+        self.printer.identity = replace(self.printer.identity, model="L3250 Series")
+        self.wifi.return_value = [Device("snmp", self.printer.identity, "192.168.9.2")]
+        with patch.object(self.service, "prepare", wraps=self.service.prepare) as prepare:
+            self.load(self.live)
+            prepare.assert_called_once()
+            self.assertEqual(prepare.call_args.args[1]["device"]["model"], "L3250 Series")
+        self.assertIn("L3250", self.window.status.text())
+        self.assertIn("nie ma zweryfikowanego profilu", self.window.status.text())
+        self.assertFalse(self.window.reset.isEnabled())
+        self.assertEqual(self.balance(self.live), 2)
+        self.assertEqual(self.printer.write_count, 0)
+
+    def test_sandbox_auto_selects_simulator_and_never_scans_hardware(self):
+        self.load(self.sandbox)
+        self.assertEqual(self.window.mode.currentData(), "sim")
+        self.assertTrue(self.window.reset.isEnabled())
+        self.usb.assert_not_called(); self.wifi.assert_not_called()
+        self.assertEqual(self.balance(self.sandbox), 3)
+        self.assertEqual(self.sim.write_count, 0)
+
+    def test_invalid_key_does_not_start_discovery(self):
+        self.window.key.setText("PSC-L-" + "x"*43)
+        self.window.load_button.click(); self.wait()
+        self.usb.assert_not_called(); self.wifi.assert_not_called()
+        self.assertFalse(self.window.reset.isEnabled())

@@ -12,9 +12,11 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QMessageBox, QPushButton,
                                QVBoxLayout, QWidget)
 
-from printer_core.models import PrinterIdentity, ServiceError
+from printer_core.models import ServiceError
+from printer_core.profiles import normalize
+from .common import ApiError
 from .desktop import DesktopController, Settings
-from .discovery import Device, discover_usb, discover_wifi
+from .discovery import Device, discover_usb, discover_wifi, preferred_device, scan_devices
 from .pending import Pending, PendingStore
 
 TITLE = "Printer Pampers Reset"
@@ -85,8 +87,8 @@ class Window(QWidget):
         self.worker = None
         self.completed = None
         self.setWindowTitle(TITLE)
-        self.setMinimumSize(475, 500)
-        self.resize(550, 525)
+        self.setMinimumSize(475, 570)
+        self.resize(550, 570)
         self.setStyleSheet(STYLE)
 
         layout = QVBoxLayout(self)
@@ -133,7 +135,7 @@ class Window(QWidget):
         self.mode.addItem("Wybierz połączenie", None)
         body.addWidget(self.mode)
         body.addSpacing(4)
-        body.addWidget(QLabel("Wyszukaj drukarkę", objectName="label"))
+        body.addWidget(QLabel("Drukarka", objectName="label"))
         printers = QHBoxLayout()
         self.printers = QComboBox()
         self.printers.setAccessibleName("Drukarki")
@@ -146,7 +148,7 @@ class Window(QWidget):
         self.status = QLabel("", objectName="status")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
-        self.status.setMinimumHeight(36)
+        self.status.setMinimumHeight(48)
         body.addWidget(self.status)
         body.addStretch()
         actions = QHBoxLayout()
@@ -161,6 +163,7 @@ class Window(QWidget):
             "W przypadku nieprawidłowego działania oprogramowania skontaktuj się ze sprzedawcą za pośrednictwem Allegro lub wyślij wiadomość na adres printerpampersreset@gmail.com", objectName="footer")
         footer.setTextFormat(Qt.TextFormat.PlainText)
         footer.setWordWrap(True)
+        footer.setMinimumHeight(45)
         body.addWidget(footer)
 
         self.key.textChanged.connect(self.key_changed)
@@ -189,7 +192,8 @@ class Window(QWidget):
         device = self.selection()
         if not isinstance(device, Device) or not self.settings:
             return None
-        return replace(self.settings, transport=device.transport, ip=device.ip, usb_index=device.usb_index)
+        return replace(self.settings, transport=device.transport, ip=device.ip,
+                       usb_index=device.usb_index, model=normalize(device.identity.model))
 
     def sync(self):
         loaded = self.settings is not None
@@ -303,15 +307,15 @@ class Window(QWidget):
             if balance["kind"] == "sandbox":
                 self.mode.addItem("Symulator (test)", "sim")
             else:
+                self.mode.addItem("Automatyczne (USB / Wi-Fi)", "auto")
                 self.mode.addItem("USB", "usb")
                 self.mode.addItem("Wi-Fi", "snmp")
+            self.mode.setCurrentIndex(1)
             self.mode.blockSignals(False)
-            if self.pending:
-                self.status_text("Poprzednia operacja oczekuje na sprawdzenie. Wybierz drukarkę.")
-            elif not self.remaining:
+            if not self.remaining and not self.pending:
                 self.status_text("Brak dostępnych użyć.")
             else:
-                self.status_text("Klucz wczytany. Wybierz typ połączenia.")
+                self.scan()
         self.start("Sprawdzanie klucza…", job, done)
 
     @Slot()
@@ -330,27 +334,38 @@ class Window(QWidget):
             return
         self.clear_devices()
 
-        def job():
-            if mode == "snmp":
-                return discover_wifi(extra_ip=self.extra_ip)
-            if mode == "usb":
-                return discover_usb()
-            return [Device("sim", PrinterIdentity("L3160", "SIMULATED-0001", "EPSON", "SIM"))]
+        if not self.remaining and not self.pending:
+            self.status_text("Brak dostępnych użyć.")
+            self.sync()
+            return
 
-        def done(devices):
+        def job():
+            return scan_devices(mode, extra_ip=self.extra_ip, usb=discover_usb, wifi=discover_wifi)
+
+        def done(result):
+            devices = result.devices
+            selected = preferred_device(devices, pending=self.pending)
             self.printers.blockSignals(True)
             for device in devices:
-                label = "Epson L3160 (symulator)" if mode == "sim" else device.label
-                if not device.supported:
-                    label += " – nieobsługiwany"
+                label = ("Epson L3160 (symulator)" if mode == "sim" else
+                         f"{device.label} · {device.connection_label}")
                 self.printers.addItem(label, device)
+            if selected is not None:
+                self.printers.setCurrentIndex(devices.index(selected) + 1)
             self.printers.blockSignals(False)
-            if devices:
-                self.status_text("Wybierz drukarkę z listy.")
-            elif mode == "usb":
-                self.status_text("Nie wykryto dostępnego USB. Sprawdź kabel lub użyj Wi-Fi.", error=True)
+            if selected is not None:
+                self.printer_changed()
+            elif self.pending:
+                self.status_text("Nie znaleziono drukarki poprzedniej operacji. Połącz ją przez ten sam "
+                                 "typ połączenia i kliknij Odśwież. Nie ponawiaj resetu.", error=True)
+            elif devices:
+                self.status_text("Wykryto kilka drukarek. Wybierz właściwą z listy.")
             else:
-                self.status_text("Nie znaleziono drukarki. Sprawdź Wi-Fi i kliknij Odśwież.", error=True)
+                message = ("Nie znaleziono drukarki. Podłącz ją kablem USB lub upewnij się, że komputer "
+                           "i drukarka są w tej samej sieci Wi-Fi. Następnie kliknij Odśwież.")
+                if result.unavailable:
+                    message += " Nie udało się sprawdzić: " + ", ".join(result.unavailable) + "."
+                self.status_text(message, error=True)
         self.start("Wyszukiwanie drukarek…", job, done)
 
     @Slot()
@@ -360,8 +375,8 @@ class Window(QWidget):
         self.sync()
         if self.busy or not isinstance(device, Device):
             return
-        if not device.supported:
-            self.status_text("Ten model nie jest jeszcze obsługiwany.", error=True)
+        if not device.identified:
+            self.status_text("Nie udało się jednoznacznie rozpoznać drukarki.", error=True)
             return
         if self.pending:
             if device.transport == self.pending.transport and device.identity.serial == self.pending.serial:
@@ -379,8 +394,17 @@ class Window(QWidget):
                 self.status_text("Drukarka jest dostępna, ale nie masz pozostałych użyć.", error=True)
             else:
                 self.status_text("Drukarka jest dostępna i gotowa do resetu.")
-        self.start("Sprawdzanie dostępności drukarki…",
-                   lambda: self.controller.preview(settings, expected_serial=device.identity.serial), done)
+        def job():
+            try:
+                return self.controller.preview(settings, expected_serial=device.identity.serial)
+            except ApiError as exc:
+                if exc.status == 400 and (str(exc).startswith("Model nie znajduje się")
+                                          or str(exc).startswith("Profil wymaga dodatkowej")
+                                          or str(exc).startswith("Brak jednoznacznego profilu")):
+                    raise ServiceError(f"Wykryto Epson {settings.model}, ale serwer nie ma "
+                                       "zweryfikowanego profilu resetowania. Skontaktuj się ze sprzedawcą.") from exc
+                raise
+        self.start("Sprawdzanie drukarki i pobieranie profilu z serwera…", job, done)
 
     def ask(self, title, text, accept, *, warning=False):
         box = QMessageBox(self)

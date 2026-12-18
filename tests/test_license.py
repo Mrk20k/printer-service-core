@@ -322,6 +322,18 @@ class LicenseTests(unittest.TestCase):
         self.assertEqual(t.write_count,0)
         self.assertEqual(self.svc.balance(self.key["key"])["credits"],1)
 
+    def test_http_client_descriptive_user_agent(self):
+        from unittest.mock import patch, MagicMock
+        api = HttpApi("https://example.invalid", self.key["key"])
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = b'{"status":"ok"}'
+        with patch.object(api.opener, "open", return_value=response) as opened:
+            self.assertEqual(api.request("GET", "/v2/balance"), {"status": "ok"})
+            req = opened.call_args.args[0]
+            self.assertTrue(req.get_header("User-agent").startswith("PrinterPampersReset/"))
+            self.assertIn("API/2", req.get_header("User-agent"))
+            self.assertNotIn(self.key["key"], req.get_header("User-agent"))
+
     def test_http_client_requires_tls_for_live_and_local_opt_in(self):
         sandbox=self.key["key"]
         live=self.svc.issue_key("live",1)["key"]

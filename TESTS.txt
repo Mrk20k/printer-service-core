@@ -1,12 +1,17 @@
-v0.9.1 — automated verification
+v0.10.0 — automated verification
 Command: PYTHONPATH=<PySide6 dependencies> QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
-Ran 154 tests in 11.268s
+Ran 166 tests in 11.924s
 OK (skipped=1: AF_UNIX unavailable in this execution environment)
 
-New coverage: automatic realized status only after all available credits are spent
-and no credit is held; topup and manual revocation; confirmed return request,
-duplicate protection, pending/completed tracking, filtering, blocked license,
-unchanged ledger balances and unrelated licenses, snapshot compatibility (schema 2),
-existing reservation/report workflow after a return, and returns of exhausted or manually inactive licenses.
-Browser login regression (same-origin) remains covered. No live systemd deployment,
-Allegro transaction, physical printer write, or visual browser verification performed.
+New coverage: automatic scan on successful license validation, unique device
+selection, USB preference only for the same identity, manual choice among
+multiple printers, missing printer and refresh, per-transport scan failure,
+unsupported model rejected by server, an artificial server-approved additional
+model without a client-side whitelist, identity mismatch before requesting its
+profile, no physical enumeration with sandbox keys, invalid key blocking scan,
+and a descriptive desktop User-Agent. Existing cancellation, restart recovery,
+failed reset settlement, USB descriptors, TLS and admin tests remain covered.
+Offscreen Qt screenshots reviewed at 550x570 and minimum 475x570 (including long
+error messages). No actual USB/Wi-Fi discovery, physical printer write, or public
+Ubuntu deployment was performed by automated tests; no new model is approved
+for live operation in this release.

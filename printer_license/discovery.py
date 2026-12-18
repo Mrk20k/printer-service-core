@@ -29,10 +29,39 @@ class Device:
         return f"Epson {normalize(self.identity.model)}  ·  {suffix}"
 
     @property
-    def supported(self):
+    def identified(self):
+        """Locally identifiable is not equivalent to a server-approved reset profile."""
         return (self.identity.manufacturer.strip().upper() == "EPSON"
-                and normalize(self.identity.model) == "L3160"
-                and bool(self.identity.serial))
+                and bool(normalize(self.identity.model))
+                and bool(self.identity.serial.strip()))
+
+    @property
+    def connection_label(self):
+        return {"usb": "USB", "snmp": "Wi-Fi", "sim": "Symulator"}[self.transport]
+
+
+@dataclass(frozen=True)
+class ScanResult:
+    devices: tuple[Device, ...]
+    unavailable: tuple[str, ...] = ()
+
+
+def preferred_device(devices, *, pending=None):
+    """Choose only a unique physical identity; never guess between printers.
+
+    An unfinished operation takes precedence over a different new printer and
+    must be checked via its original transport. Two endpoints for one printer
+    can be resolved deterministically, preferring USB for new operations.
+    """
+    candidates = [d for d in devices if d.identified]
+    if pending is not None:
+        candidates = [d for d in candidates if d.transport == pending.transport
+                      and d.identity.serial == pending.serial]
+    identities = {(d.identity.manufacturer.strip().upper(), normalize(d.identity.model),
+                   d.identity.serial) for d in candidates}
+    if len(identities) != 1:
+        return None
+    return min(candidates, key=lambda d: (d.transport != "usb", d.ip, d.usb_index or 0))
 
 
 def local_targets(addresses, active):
@@ -91,7 +120,7 @@ def discover_wifi(*, extra_ip="", targets=None, probe=_probe_wifi):
     with ThreadPoolExecutor(max_workers=48) as pool:
         found = [device for device in pool.map(probe, dict.fromkeys(targets)) if device]
     # A printer can appear on two interfaces. Keep each distinct endpoint.
-    return sorted(found, key=lambda d: (not d.supported, d.identity.model, d.ip))
+    return sorted(found, key=lambda d: (d.identity.model, d.ip))
 
 
 def discover_usb(*, transport_class=UsbD4Transport):
@@ -109,4 +138,24 @@ def discover_usb(*, transport_class=UsbD4Transport):
         finally:
             if transport is not None:
                 transport.close()
-    return sorted(found, key=lambda d: (not d.supported, d.identity.model, d.identity.serial))
+    return sorted(found, key=lambda d: (d.identity.model, d.identity.serial))
+
+
+def scan_devices(mode, *, extra_ip="", usb=discover_usb, wifi=discover_wifi):
+    """Bounded read-only discovery. One unavailable transport must not hide the other."""
+    if mode == "sim":
+        return ScanResult((Device("sim", PrinterIdentity("L3160", "SIMULATED-0001", "EPSON", "SIM")),))
+    if mode not in ("auto", "usb", "snmp"):
+        raise ServiceError("Nieznany typ połączenia.")
+    devices, unavailable = [], []
+    if mode in ("auto", "usb"):
+        try:
+            devices.extend(usb())
+        except (ServiceError, OSError, ValueError, ImportError):
+            unavailable.append("USB")
+    if mode in ("auto", "snmp"):
+        try:
+            devices.extend(wifi(extra_ip=extra_ip))
+        except (ServiceError, OSError, ValueError, ImportError):
+            unavailable.append("Wi-Fi")
+    return ScanResult(tuple(d for d in devices if d.identified), tuple(unavailable))
