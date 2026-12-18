@@ -1,0 +1,13 @@
+[Unit]
+Description=Printer License private API socket
+
+[Socket]
+ListenStream=/run/printer-license.sock
+SocketUser=printer-license
+SocketGroup=www-data
+SocketMode=0660
+RemoveOnStop=yes
+Backlog=64
+
+[Install]
+WantedBy=sockets.target

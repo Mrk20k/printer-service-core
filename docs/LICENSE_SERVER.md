@@ -1,5 +1,6 @@
 # Serwer licencyjny v0.4.0 — MVP w sieci lokalnej
 
+> Aktualne wdrożenie systemowe v0.7.0: [PRODUCTION_SERVER.md](PRODUCTION_SERVER.md). Poniższe polecenia pozostają do testów developerskich.
 ## Architektura
 
 Na komputerze z Linuksem działają API (FastAPI/Uvicorn), baza SQLite i generator komend korzystający z profili Epson. Na komputerze użytkownika działa klient, który identyfikuje drukarkę i komunikuje się lokalnie przez SNMP/D4. Serwer nie potrzebuje adresu IP drukarki ani dostępu do jej sieci.

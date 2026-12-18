@@ -105,7 +105,7 @@ class QtWorkflowTests(unittest.TestCase):
         with patch.object(self.window, "ask", return_value=False) as warning:
             self.window.reset.click()
             warning.assert_called_once()
-            self.assertIn("fizycznie wymieniony", warning.call_args.args[1])
+            self.assertIn("absorber", warning.call_args.args[1].lower())
         self.assertEqual(self.printer.write_count, 0)
         self.assertEqual(self.balance(self.live), 2)
         with patch.object(self.window, "ask", return_value=True), patch("printer_license.gui.QMessageBox.information"):

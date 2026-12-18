@@ -1,6 +1,13 @@
-# Printer Service Core — v0.6.0
+# Printer Service Core — v0.7.0
 
 Prototyp silnika serwisowego Epson z trybem laboratoryjnym. Nie wymaga serwera WIC, nie modyfikuje WIC i nie wykorzystuje jego kodu ani danych. Wersja źródłowa Python 3.11+ (testowana offline na Python 3.12). Projekt zawiera oryginalną bazę i transport D4 ReInkPy na licencji AGPL-3.0-or-later; patrz LICENSE i UPSTREAM.md. Jest to wersja developerska, a nie gotowy produkt zamknięty lub certyfikowane narzędzie serwisowe.
+
+## Wdrożenie serwera Linux (od v0.7.0)
+
+[Instrukcja wdrożenia serwera](docs/PRODUCTION_SERVER.md): systemd, nginx,
+prywatny socket, LAN HTTPS, ścieżka do publicznego certyfikatu, lokalna
+administracja i zweryfikowane kopie zapasowe. API v2 pozostaje bez zmian.
+Przed publiczną sprzedażą wymagane są testy na docelowej maszynie.
 
 ## Serwer licencyjny (od v0.4.0)
 

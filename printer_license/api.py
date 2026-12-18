@@ -44,6 +44,8 @@ def create_app(service, *, sandbox_only=False):
 
     @app.get("/health")
     def health():
+        if not service.healthy():
+            return JSONResponse({"status": "unavailable", "api_version": API_VERSION}, status_code=503)
         return {"status": "ok", "api_version": API_VERSION}
 
     @app.get("/v2/balance")

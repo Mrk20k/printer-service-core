@@ -116,6 +116,18 @@ test_sandbox_fault_releases_credit (test_license.LicenseTests.test_sandbox_fault
 test_sandbox_key_cannot_authorize_live (test_license.LicenseTests.test_sandbox_key_cannot_authorize_live) ... ok
 test_real_https_server_and_client (test_license_tls.TLSLoopbackTest.test_real_https_server_and_client) ... ok
 test_roundtrip_and_clear (test_pending.PendingTests.test_roundtrip_and_clear) ... ok
+test_backup_copies_existing_ledger_without_overwriting (test_production.ProductionTests.test_backup_copies_existing_ledger_without_overwriting) ... ok
+test_daily_copy_and_prune_only_named_old_files (test_production.ProductionTests.test_daily_copy_and_prune_only_named_old_files) ... ok
+test_health_detects_missing_db_without_creating_empty_one (test_production.ProductionTests.test_health_detects_missing_db_without_creating_empty_one) ... ok
+test_insecure_live_is_rejected (test_production.ProductionTests.test_insecure_live_is_rejected) ... BŁĄD: Tryb live wymaga HTTPS.
+ok
+test_invalid_backup_not_published (test_production.ProductionTests.test_invalid_backup_not_published) ... ok
+test_limit_counts_new_plans_not_retries_and_not_credits (test_production.ProductionTests.test_limit_counts_new_plans_not_retries_and_not_credits) ... ok
+test_production_missing_db_does_not_create_new_ledger (test_production.ProductionTests.test_production_missing_db_does_not_create_new_ledger) ... BŁĄD: Brak istniejącej bazy produkcyjnej. Nie utworzono pustej bazy.
+ok
+test_mocked_socket_permission_and_family_guard (test_production.SocketGuardTests.test_mocked_socket_permission_and_family_guard) ... ok
+test_no_systemd_activation_is_rejected (test_production.SocketGuardTests.test_no_systemd_activation_is_rejected) ... ok
+test_private_socket_only (test_production.SocketGuardTests.test_private_socket_only) ... skipped 'AF_UNIX unavailable in this execution environment'
 test_key_change_disables_reset (test_qt_gui.QtWorkflowTests.test_key_change_disables_reset) ... ok
 test_pending_restart_recovered_after_reopen (test_qt_gui.QtWorkflowTests.test_pending_restart_recovered_after_reopen) ... ok
 test_real_selection_cancel_and_restart (test_qt_gui.QtWorkflowTests.test_real_selection_cancel_and_restart) ... ok
@@ -137,6 +149,6 @@ test_unreported_release_waits_for_expiry (test_settlement.SettlementTests.test_u
 test_v1_migration_preserves_already_debited_balance (test_settlement.SettlementTests.test_v1_migration_preserves_already_debited_balance) ... ok
 
 ----------------------------------------------------------------------
-Ran 125 tests in 3.577s
+Ran 135 tests in 3.656s
 
-OK
+OK (skipped=1)
