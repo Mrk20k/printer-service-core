@@ -17,6 +17,7 @@ from urllib.parse import parse_qs
 
 from printer_core.models import ServiceError
 from .service import LicenseService
+from .catalog import SCHEMA_VERSION
 from .admin_returns import AdminReturns
 from . import admin_views as views
 
@@ -216,6 +217,7 @@ def create_app(service, record, *, clock=time.monotonic):
 
     @app.get("/")
     @app.get("/licenses")
+    @app.get("/printers")
     @app.get("/operations")
     @app.get("/complaints")
     @app.get("/reservations")
@@ -248,7 +250,22 @@ def create_app(service, record, *, clock=time.monotonic):
         page = ("reservations" if name == "resolve" else "complaints"
                 if name in ("request_return", "complete_return") else "licenses")
 
+        if name in ("printer_add","printer_pilot","printer_cancel","printer_enable","printer_disable"):
+            page = "printers"
+
         def mutate():
+            if name == "printer_add":
+                model = service.catalog.add(values.get("model"),values.get("note",""))
+                return "Dodano model: " + model
+            if name == "printer_pilot" and values.get("confirm") == "yes":
+                result = service.catalog.start_pilot(values.get("model"),values.get("serial"),values.get("firmware",""))
+                return {**result,"pilot_model":values["model"]}
+            if name == "printer_cancel" and values.get("confirm") == "yes":
+                service.catalog.cancel_pilot(values.get("model"))
+                return "Anulowano test fizyczny."
+            if name in ("printer_enable","printer_disable") and values.get("confirm") == "yes":
+                service.catalog.set_public(values.get("model"),name=="printer_enable")
+                return "Dopuszczono model do sprzedaży." if name=="printer_enable" else "Wstrzymano obsługę modelu dla klientów."
             if name == "issue":
                 return service.issue_key(values.get("kind"), int(values.get("credits","")),
                                          values.get("label","").strip(), values.get("order_ref","").strip() or None)
@@ -302,8 +319,8 @@ def main(argv=None):
             record = load_record(args.auth_file)
             from contextlib import closing
             with closing(sqlite3.connect(db.resolve().as_uri()+"?mode=ro", uri=True)) as conn:
-                if conn.execute("PRAGMA user_version").fetchone()[0] != 2:
-                    raise ValueError("Panel wymaga istniejącej bazy w schemacie 2.")
+                if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+                    raise ValueError(f"Panel wymaga istniejącej bazy w schemacie {SCHEMA_VERSION}.")
             app = create_app(LicenseService(db), record)
             uvicorn.run(app, host="127.0.0.1", port=PORT, proxy_headers=False,
                         access_log=False, limit_concurrency=16, timeout_keep_alive=5)

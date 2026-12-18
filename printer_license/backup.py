@@ -10,6 +10,7 @@ import tempfile
 import time
 
 from printer_core.models import ServiceError
+from .catalog import SCHEMA_VERSION
 
 
 def readonly(path):
@@ -24,9 +25,12 @@ def verify(path):
         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise ServiceError("Kopia ma naruszoną spójność kluczy obcych.")
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (1, 2):
+        if version not in (1, 2, SCHEMA_VERSION):
             raise ServiceError("Plik nie jest obsługiwaną bazą Printer License.")
         db.execute("SELECT id, credits FROM licenses LIMIT 1").fetchone()
+        if version == SCHEMA_VERSION:
+            for table in ('printer_models','printer_pilots','printer_verifications'):
+                db.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone()
         return version
 
 

@@ -22,7 +22,7 @@ def billing_label(value):
 
 
 def badge(value, label=None):
-    style = {"held":"amber","settled":"green","released":"blue","live":"blue","sandbox":"gray","active":"green","revoked":"gray","realized":"blue","return":"amber","pending":"amber","completed":"green"}.get(value,"gray")
+    style = {"held":"amber","settled":"green","released":"blue","live":"blue","sandbox":"gray","active":"green","revoked":"gray","realized":"blue","return":"amber","pending":"amber","completed":"green","verified":"green","pilot":"blue","added":"gray","review":"amber","cancelled":"gray","inconclusive":"amber"}.get(value,"gray")
     return f'<span class="badge {style}">{e(label if label is not None else billing_label(value))}</span>'
 
 
@@ -42,7 +42,7 @@ def layout(title, page, content, csrf=None):
     if csrf is None:
         body = '<main class="login-wrap">'+content+'</main>'
     else:
-        nav = [("overview","/","Przegląd"),("licenses","/licenses","Licencje"),("operations","/operations","Operacje"),("complaints","/complaints","Reklamacje"),("reservations","/reservations","Nieudane resety")]
+        nav = [("overview","/","Przegląd"),("licenses","/licenses","Licencje"),("printers","/printers","Drukarki"),("operations","/operations","Operacje"),("complaints","/complaints","Reklamacje"),("reservations","/reservations","Nieudane resety")]
         links = "".join(f'<a href="{url}" class="{"selected" if page==key or page=="license" and key=="licenses" else ""}">{name}</a>' for key,url,name in nav)
         body = f'<aside><div class="brand"><div class="brand-mark">P</div><div>Printer Service<small>Panel administratora</small></div></div><nav>{links}</nav><div class="aside-bottom"><span class="local-dot"></span> Dostęp lokalny{form_start(csrf,"logout")}<button class="logout">Wyloguj</button></form></div></aside><main class="workspace"><header class="topbar"><span>Printer Pampers Reset</span><span class="local-tag">Administrator</span></header><div class="content">{content}</div></main>'
     return f'<!doctype html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{e(title)} — Printer Service</title><link rel="stylesheet" href="/style.css"><script defer src="/admin.js"></script></head><body>{body}</body></html>'
@@ -82,7 +82,10 @@ def issue_form(csrf):
 def issued_card(issued):
     if not issued:
         return ""
-    return f'''<section class="panel issued"><h2>Kod gotowy do wysłania</h2><p>Skopiuj i przekaż klientowi. Po opuszczeniu tej strony nie będzie można odczytać tego kodu z bazy.</p>
+    title = "Kod testu fizycznego" if issued.get("pilot_model") else "Kod gotowy do wysłania"
+    info = ("Wyłącznie do kontrolowanego testu przypisanej drukarki; nie wysyłaj jako kodu sprzedażowego."
+            if issued.get("pilot_model") else "Skopiuj i przekaż klientowi.")
+    return f'''<section class="panel issued"><h2>{e(title)}</h2><p>{e(info)} Po opuszczeniu tej strony nie będzie można odczytać tego kodu z bazy.</p>
     <div class="copy-row"><input readonly id="new-key" value="{e(issued["key"])}" aria-label="Nowy kod licencji"><button type="button" class="primary" id="copy-key">Kopiuj kod</button></div>
     <p class="muted">Użycia: {e(issued["credits"])} · {e(issued["kind"])} · Zamówienie: {e(issued["order_ref"])}</p>{license_link(issued["license_id"],"Pokaż szczegóły licencji")}</section>'''
 
@@ -98,11 +101,11 @@ LICENSE_STATUS_SQL = """CASE WHEN ar.license_id IS NOT NULL THEN 'return'
 LICENSE_SQL = """SELECT l.id,l.kind,l.credits,l.active,l.label,l.created,ord.reference AS order_ref,
  (SELECT count(*) FROM operations o JOIN reservations r ON r.operation_id=o.id WHERE o.license_id=l.id AND r.state='held') AS reserved,
  (SELECT count(*) FROM operations o JOIN reservations r ON r.operation_id=o.id WHERE o.license_id=l.id AND r.state='settled') AS spent,
- ar.state AS return_state,ar.reason AS return_reason,ar.created AS return_created,
+ pp.license_id AS pilot_license, ar.state AS return_state,ar.reason AS return_reason,ar.created AS return_created,
  ar.completed AS return_completed,ar.completion_note,
  """+LICENSE_STATUS_SQL+""" AS license_status
  FROM licenses l LEFT JOIN orders ord ON ord.license_id=l.id
- LEFT JOIN admin_returns ar ON ar.license_id=l.id"""
+ LEFT JOIN admin_returns ar ON ar.license_id=l.id LEFT JOIN printer_pilots pp ON pp.license_id=l.id"""
 LICENSE_LABELS = {"active":"Aktywna","realized":"Zrealizowana","return":"Zwrot","revoked":"Nieaktywna"}
 RETURN_LABELS = {"pending":"Niezrealizowana","completed":"Zrealizowana"}
 
@@ -119,7 +122,7 @@ def license_rows(rows):
             status += f'<small class="under">{e(RETURN_LABELS[r["return_state"]])}</small>'
         result.append([license_link(r["id"],r["order_ref"] or r["label"] or r["id"][:12])+
              f'<small class="under mono">{e(r["id"][:12])}</small>',
-             badge(r["kind"],"LIVE" if r["kind"]=="live" else "Sandbox"),status,
+             badge(r["kind"],"Test fizyczny" if r["pilot_license"] else "LIVE" if r["kind"]=="live" else "Sandbox"),status,
              str(r["credits"]),str(r["reserved"]),str(r["spent"]),date(r["created"]),
              f'<a href="/license/{e(r["id"])}">Szczegóły</a>'])
     return result
@@ -227,6 +230,8 @@ def render(service, page, csrf, query, *, license_id="", issued=None, message=""
             if pending:
                 content += f'<section class="panel"><div class="section-head"><h2>Zwroty do obsługi: {e(pending)}</h2><a href="/complaints?state=pending">Przejdź do reklamacji →</a></div></section>'
             content += '<section class="panel"><div class="section-head"><h2>Ostatnie operacje</h2><a href="/operations">Wszystkie operacje →</a></div>'+table(OP_HEAD,op_rows(recent,csrf),"Brak operacji.")+'</section>'
+        elif page == "printers":
+            content = printer_page(service, db, csrf, query, prefix)
         elif page == "licenses":
             p = page_number(query)
             q,kind,state = query.get("q","")[:128].lower(),query.get("kind",""),query.get("state","")
@@ -290,10 +295,94 @@ def render(service, page, csrf, query, *, license_id="", issued=None, message=""
                 content += '<div class="stats">'+stat("Pozostałe",r["credits"])+stat("Zarezerwowane",r["reserved"])+stat("Zużyte",r["spent"])+stat("Status",LICENSE_LABELS[r["license_status"]],r["kind"])+'</div>'
                 if r["return_state"]:
                     content += '<section class="panel"><h2>Reklamacja licencji</h2>'+badge(r["return_state"],RETURN_LABELS[r["return_state"]])+f'<p class="muted">Zgłoszono: {date(r["return_created"])} · Powód: {e(r["return_reason"])}</p><p><a href="/complaints?q={e(r["id"])}">Przejdź do reklamacji →</a></p></section>'
-                else:
+                elif not r["pilot_license"]:
                     content += return_request_form(r,csrf)
-                if r["active"] and not r["return_state"]:
+                if r["pilot_license"]:
+                    content += '<section class="panel"><h2>Kod testu fizycznego</h2><p>Nie jest zamówieniem klienta. Zarządzaj testem w katalogu drukarek.</p><a href="/printers">Przejdź do drukarek →</a></section>'
+                if r["active"] and not r["return_state"] and not r["pilot_license"]:
                     content += f'<div class="two"><section class="panel"><h2>Doładuj licencję</h2>{form_start(csrf,"topup",license_id=license_id)}<label>Dodatkowe użycia<input type="number" name="credits" min="1" max="100000" value="1" required></label><button class="primary">Dodaj użycia</button></form></section><section class="panel"><h2>Dezaktywuj licencję</h2>{form_start(csrf,"revoke",license_id=license_id)}<label class="check"><input type="checkbox" name="confirm" value="yes" required> Blokuj dalsze korzystanie z kodu. Istniejące rezerwacje pozostają do rozliczenia.</label><button class="danger">Dezaktywuj</button></form></section></div>'
                 content += '<section class="panel"><h2>Ostatnie operacje tej licencji</h2>'+table(OP_HEAD,op_rows(ops,csrf),"Nie wykonano operacji.")+'</section>'
                 content += '<section class="panel"><h2>Historia zmian salda (ostatnie 100 wpisów)</h2>'+table(["Data","Zmiana salda","Powód","Operacja"],[[date(x["created"]),e(f'{x["delta"]:+d}'),e(x["reason"]),e(x["operation_id"] or "—")] for x in ledger],"Brak zmian.")+'</section>'
     return layout("Panel administratora",page,content,csrf)
+
+
+PRINTER_LABELS = {"added":"Dodana","pilot":"Test fizyczny","verified":"Zweryfikowana","review":"Wymaga ponownego testu"}
+PILOT_LABELS = {"active":"W toku","verified":"Zweryfikowany","cancelled":"Anulowany","inconclusive":"Bez pełnej weryfikacji"}
+
+
+def printer_actions(row, csrf):
+    model = row["model"]
+    def confirm(action, label, description, cls):
+        return (f'<details><summary>{e(label)}</summary>{form_start(csrf,action,model=model)}'
+                f'<label class="check"><input type="checkbox" name="confirm" value="yes" required>{e(description)}</label>'
+                f'<button class="{cls}">{e(label)}</button></form></details>')
+    if row["pilot"]:
+        pilot = row["pilot"]
+        return (f'<small class="under">Test: {e(pilot["serial"])} · firmware: {e(pilot["firmware"] or "nieodczytany")}</small>'
+                + license_link(pilot["license_id"],"Licencja testowa")
+                + confirm("printer_cancel","Anuluj test","Blokuj nowe resety tym kodem. Wcześniej wydanych poleceń nie można cofnąć.","danger"))
+    if row["public_enabled"]:
+        return confirm("printer_disable","Wstrzymaj obsługę","Blokuj nowe resety klientów tego modelu.","danger")
+    result = ""
+    if row["verified_current"]:
+        result += confirm("printer_enable","Dopuść do sprzedaży","Sprawdziłem wynik fizycznego testu. Dopuszczam wyłącznie zweryfikowany profil i zakres firmware.","primary")
+    if row["current_profile"]:
+        result += (f'<details><summary>Rozpocznij test</summary>{form_start(csrf,"printer_pilot",model=model)}'
+                   '<label>Dokładny numer seryjny z programu<input name="serial" maxlength="128" required></label>'
+                   '<label>Firmware (puste, jeśli nieodczytany)<input name="firmware" maxlength="128"></label>'
+                   '<label class="check"><input type="checkbox" name="confirm" value="yes" required>'
+                   'Testuję fizyczną drukarkę z wymienionym lub obsłużonym absorberem. Kod nie jest przeznaczony do sprzedaży.</label>'
+                   '<button class="primary">Wystaw kod testu</button></form></details>')
+    return result or "—"
+
+
+def printer_page(service, db, csrf, query, prefix):
+    rows, evidence, pilots = service.catalog.view(db)
+    counts = {status:sum(r["status"]==status for r in rows) for status in PRINTER_LABELS}
+    content = heading("Drukarki","Katalog zgodności, testy fizyczne i dostęp dla klientów.")+prefix
+    content += '<div class="stats">'+''.join(stat(label,counts[key]) for key,label in PRINTER_LABELS.items())+'</div>'
+    candidates = []
+    repository = service.catalog.repository
+    if hasattr(repository,"list_models"):
+        registered={r["model"] for r in rows}
+        candidates=[m for m,status in repository.list_models() if status=="candidate" and m not in registered]
+    choices='<datalist id="candidate-printers">'+''.join(f'<option value="{e(m)}"></option>' for m in candidates)+'</datalist>'
+    content += (f'<section class="panel"><h2>Dodaj model</h2>{form_start(csrf,"printer_add")}'
+                '<div class="form-grid"><label>Model Epson<input name="model" list="candidate-printers" placeholder="np. L3150" maxlength="64" required></label>'+choices+
+                '<label>Notatka (opcjonalna)<input name="note" maxlength="500" placeholder="np. egzemplarz do testów"></label></div>'
+                '<div class="form-footer"><small>Dodanie modelu nie utworzy mapy resetu i nie udostępni go klientom.</small>'
+                '<button class="primary">Dodaj drukarkę</button></div></form></section>')
+    q,state = query.get("q","")[:128].lower(),query.get("state","")
+    matched = [r for r in rows if q in (r["model"]+" "+r["note"]).lower()
+               and (state not in PRINTER_LABELS or r["status"]==state)]
+    p=page_number(query)
+    rendered=[]
+    for r in matched[(p-1)*PAGE_SIZE:p*PAGE_SIZE]:
+        verified = ("Test laboratoryjny L3160 (zapis i restart)" if r["verification_source"]=="legacy_lab"
+                    else date(r["verified_at"]))
+        if r["verification_source"]=="pilot":
+            verified += " · firmware: " + (r["verified_firmware"] or "nieodczytany")
+        profile = e(r["profile_info"])
+        if r["current_profile"]:
+            profile += f'<small class="under mono" title="{e(r["current_profile"])}">{e(r["current_profile"][:12])}</small>'
+        access = badge("verified","Dopuszczona") if r["public_current"] else badge("added","Zablokowana")
+        rendered.append([e("Epson "+r["model"])+f'<small class="under">{e(r["note"])}</small><small class="under">Dodano: {date(r["created"])}</small>',
+                         badge(r["status"],PRINTER_LABELS[r["status"]]),profile,access,
+                         e(verified)+f'<small class="under">Potwierdzone resety LIVE: {r["successes"]}</small>',
+                         printer_actions(r,csrf)])
+    content += ('<section class="panel"><h2>Dodane modele</h2>'+
+                filters("/printers",query,[("state","Status",[("","Wszystkie"),*PRINTER_LABELS.items()])],"Model lub notatka")+
+                table(["Model","Status","Profil","Dostęp dla klientów","Weryfikacja","Działania"],rendered,"Brak pasujących modeli.")+
+                pagination("/printers",query,p,len(matched)>p*PAGE_SIZE)+'</section>')
+    content += ('<section class="panel"><h2>Historia potwierdzonych resetów (ostatnie 50)</h2>'+
+                table(["Model","Numer seryjny","Firmware","Data","Źródło","Operacja"],
+                      [[e(r["model"]),e(r["identity"]["serial"]),e(r["identity"]["firmware"] or "nieodczytany"),
+                        date(r["created"]),e("Test fizyczny" if r["source"]=="pilot" else "LIVE"),
+                        f'<a href="/operations?q={e(r["operation_id"])}">{e(r["operation_id"][:12])}</a>']
+                       for r in evidence],"Brak pełnych weryfikacji z API.")+'</section>')
+    content += ('<section class="panel"><h2>Historia testów fizycznych (ostatnie 50)</h2>'+
+                table(["Model","Numer seryjny","Firmware","Status","Rozpoczęto","Zakończono"],
+                      [[e(r["model"]),e(r["serial"]),e(r["firmware"] or "nieodczytany"),
+                        badge(r["state"],PILOT_LABELS[r["state"]]),date(r["created"]),date(r["completed"])]
+                       for r in pilots],"Nie rozpoczęto testów fizycznych.")+'</section>')
+    return content

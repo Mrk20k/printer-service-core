@@ -48,7 +48,7 @@ class ProductionTests(unittest.TestCase):
     def test_backup_copies_existing_ledger_without_overwriting(self):
         self.svc.topup(self.license["license_id"], 2)
         dest = snapshot(self.db, self.root / "copy.sqlite3")
-        self.assertEqual(verify(dest), 2)
+        self.assertEqual(verify(dest), 3)
         self.assertEqual(LicenseService(dest).balance(self.license["key"])["credits_remaining"], 7)
         self.svc.topup(self.license["license_id"], 1)
         with self.assertRaises(ServiceError):
@@ -75,7 +75,7 @@ class ProductionTests(unittest.TestCase):
         self.assertTrue(new.is_file())
         self.assertFalse(old.exists())
         self.assertTrue(other.exists())
-        self.assertEqual(verify(new), 2)
+        self.assertEqual(verify(new), 3)
 
     def test_health_detects_missing_db_without_creating_empty_one(self):
         self.assertTrue(self.svc.healthy())
