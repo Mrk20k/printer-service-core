@@ -240,8 +240,10 @@ class PrinterCatalog:
             r["pilot"] = dict(pilot) if pilot else None
             r["verified_current"] = bool(r["current_profile"] and r["current_profile"] == r["verified_profile"])
             r["public_current"] = r["verified_current"] and bool(r["public_enabled"])
-            r["status"] = ("pilot" if pilot else "verified" if r["verified_current"] else
-                           "review" if r["verified_profile"] else "added")
+            # Model status describes the current preset, not historical evidence.
+            # A changed preset is treated as added; the successful test history
+            # and separate access gate remain intact.
+            r["status"] = "pilot" if pilot else "verified" if r["verified_current"] else "added"
             rows.append(r)
         recent = [dict(x) for x in conn.execute(
             "SELECT v.*,o.identity FROM printer_verifications v JOIN operations o ON o.id=v.operation_id "

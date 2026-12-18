@@ -114,7 +114,13 @@ class AdminTests(unittest.TestCase):
 
     def test_printer_catalog_private_actions_and_one_time_key(self):
         self.login()
-        self.assertIn("Epson L3160",self.client.get("/printers").text)
+        page=self.client.get("/printers").text
+        self.assertIn("Epson L3160",page)
+        for label in ("Dodana","Testowana","Przetestowana"):
+            self.assertIn(f">{label}<",page)
+        self.assertNotIn("Wymaga ponownego testu",page)
+        self.assertNotIn(">Zweryfikowana<",page)
+        self.assertIn("Epson L3160",self.client.get("/printers?state=verified").text)
         r=self.action("/printers",action="printer_add",model="Epson L3150 Series",note="<script>alert(1)</script>")
         self.assertIn("Epson L3150",r.text)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;",r.text)
@@ -123,11 +129,14 @@ class AdminTests(unittest.TestCase):
         self.assertIn("nie ma aktualnego potwierdzenia",r.text)
         r=self.action("/printers",action="printer_pilot",model="L3150",serial="TEST000001",confirm="yes")
         self.assertIn("Kod testu fizycznego",r.text)
+        self.assertIn("Epson L3150",self.client.get("/printers?state=pilot").text)
+        self.assertNotIn("Epson L3150",self.client.get("/printers?state=added").text)
         key=re.search(r'PSC-L-[A-Za-z0-9_-]{43}',r.text)[0]
         self.assertNotIn(key,self.client.get("/printers").text)
         self.assertEqual(self.service.balance(key)["credits_remaining"],1)
         r=self.action("/printers",action="printer_cancel",model="L3150",confirm="yes")
         self.assertIn("Anulowano test",r.text)
+        self.assertIn("Epson L3150",self.client.get("/printers?state=added").text)
         with self.assertRaises(ApiError):
             self.service.balance(key)
         from printer_license.api import create_app as api

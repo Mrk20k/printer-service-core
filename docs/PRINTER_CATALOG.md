@@ -1,4 +1,4 @@
-# Katalog drukarek (0.11.0)
+# Katalog drukarek (0.11.1)
 
 Panel dostępny wyłącznie lokalnie: http://127.0.0.1:8765/printers.
 Zakładka pokazuje świadomie dodane modele, a nie wszystkie potencjalne profile ReInkPy.
@@ -7,10 +7,11 @@ sama obecność w podpowiedziach nie potwierdza zgodności.
 
 | Status | Znaczenie |
 |---|---|
-| Dodana | Model w katalogu, niepotwierdzony na urządzeniu. |
-| Test fizyczny | Wydano dedykowany jednorazowy kod przypisany do modelu, numeru seryjnego, firmware i fingerprintu profilu. |
-| Zweryfikowana | Pełny raport zmiany EEPROM oraz zgodny ponowny odczyt i status po restarcie w kontrolowanym teście. |
-| Wymaga ponownego testu | Profil zmienił się lub jest niedostępny; klienci nie otrzymają nowych poleceń. |
+| Dodana | Model w katalogu z niepotwierdzonym aktualnym presetem. |
+| Testowana | Wydano dedykowany jednorazowy kod przypisany do modelu, numeru seryjnego, firmware i fingerprintu profilu. |
+| Przetestowana | Pełny raport zmiany EEPROM oraz zgodny ponowny odczyt i status po restarcie w kontrolowanym teście. |
+
+Jeżeli administrator zmieni preset resetu na serwerze, model bez aktualnego potwierdzenia wróci do statusu „Dodana”; historia wcześniejszych testów pozostaje.
 
 Oddzielna kolumna **Dostęp dla klientów** informuje, czy aktualny profil jest dopuszczony do używania ze zwykłymi kodami LIVE. Po pierwszym udanym teście status zmienia się automatycznie, lecz udostępnienie klientom wymaga kliknięcia **Dopuść do sprzedaży**. Wstępnie jedynym dopuszczonym modelem pozostaje L3160, z przypiętym dotychczasowym fingerprintem i adnotacją o laboratoryjnym potwierdzeniu trwałego zapisu, nie o potwierdzonym skasowaniu rzeczywistej blokady.
 
@@ -21,7 +22,7 @@ Oddzielna kolumna **Dostęp dla klientów** informuje, czy aktualny profil jest 
 3. Ustal dokładną tożsamość narzędziem odczytowym (bez zapisu), np. `py -3 -m printer_core identify --transport usb` lub `py -3 -m printer_core identify --transport snmp --ip ADRES_IP`.
 4. Kliknij **Rozpocznij test**, podaj dokładny numer seryjny i firmware (pole puste, jeśli urządzenie go nie zwraca). Wystawiony klucz PSC-L jest ważny wyłącznie dla tej tożsamości i wersji presetu. Skopiuj go; tekst klucza nie jest odzyskiwalny później. Nie sprzedawaj kodów testowych. Nie można ich doładować ani zgłosić ich jako zwrot zamówienia.
 5. Otwórz klienta v0.10+ w trybie LIVE na publicznym HTTPS. Wklej kod, wybierz wykrytą drukarkę i wykonaj reset dopiero po serwisie absorbera. Wykonaj restart i potwierdź wynik zgodnie z instrukcjami GUI.
-6. Odśwież katalog. Status zmieni się na „Zweryfikowana” tylko po pełnym raporcie autoryzowanych zmian, zgodnym ponownym odczycie docelowej mapy, statusie idle bez błędu i zgodnym numerze seryjnym po potwierdzonym restarcie. Operacja i historia zostaną zapisane atomowo z rozliczeniem użycia. Sam odczyt, brak zmian, sandbox, błąd, ręczne rozliczenie czy brak pełnego raportu nie potwierdzają nowego modelu.
+6. Odśwież katalog. Status zmieni się na „Przetestowana” tylko po pełnym raporcie autoryzowanych zmian, zgodnym ponownym odczycie docelowej mapy, statusie idle bez błędu i zgodnym numerze seryjnym po potwierdzonym restarcie. Operacja i historia zostaną zapisane atomowo z rozliczeniem użycia. Sam odczyt, brak zmian, sandbox, błąd, ręczne rozliczenie czy brak pełnego raportu nie potwierdzają nowego modelu.
 7. Sprawdź działanie urządzenia i dopiero wtedy włącz dostęp dla klientów. Firmware jest sprawdzany dokładnie tak, jak odczytano go w teście. Jeżeli wartość była nieznana, serwer nie potrafi rozróżnić faktycznych wersji ukrytych pod brakiem identyfikacji. Jedna sztuka nie dowodzi zgodności wszystkich rewizji ani restartu kryptograficznie; raport pochodzi z klienta.
 8. W razie problemu anuluj test albo rozpatrz rezerwację w „Nieudanych resetach”. Nie ponawiaj zapisu bez sprawdzenia urządzenia. Anulowanie blokuje nowe autoryzacje, lecz już wydanych poleceń nie da się cofnąć. Potwierdzenie istniejącej operacji nadal umożliwia poprawne rozliczenie. Przy zmienionym presecie najpierw użyj „Wstrzymaj obsługę”, rozpocznij nowy test i ponownie dopuść zgodność.
 
@@ -29,7 +30,7 @@ Profile resetu nadal znajdują się w serwerowym repozytorium TOML. Panel rejest
 
 ## Aktualizacja działającego Ubuntu
 
-Zaktualizuj źródła do v0.11.0. Zakończ wszystkie rozpoczęte resety, sprawdź zakładkę „Nieudane resety”, a następnie uruchom w katalogu repozytorium:
+Zaktualizuj źródła do v0.11.1. Zakończ wszystkie rozpoczęte resety, sprawdź zakładkę „Nieudane resety”, a następnie uruchom w katalogu repozytorium:
 
 ```bash
 sudo bash deploy/upgrade-catalog.sh

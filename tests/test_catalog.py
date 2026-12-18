@@ -163,7 +163,7 @@ class CatalogTests(unittest.TestCase):
         original=self.s.catalog.repository
         self.s.profiles=type("ChangedProfiles",(),{"get":lambda _,identity:
             replace(original.get(identity),read_key=original.get(identity).read_key^1)})()
-        self.assertEqual(self.model()["status"],"review")
+        self.assertEqual(self.model()["status"],"added")
         self.assertFalse(self.model()["public_current"])
         with self.assertRaises(ApiError):
             self.prepare(self.regular)

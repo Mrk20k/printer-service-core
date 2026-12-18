@@ -22,7 +22,7 @@ def billing_label(value):
 
 
 def badge(value, label=None):
-    style = {"held":"amber","settled":"green","released":"blue","live":"blue","sandbox":"gray","active":"green","revoked":"gray","realized":"blue","return":"amber","pending":"amber","completed":"green","verified":"green","pilot":"blue","added":"gray","review":"amber","cancelled":"gray","inconclusive":"amber"}.get(value,"gray")
+    style = {"held":"amber","settled":"green","released":"blue","live":"blue","sandbox":"gray","active":"green","revoked":"gray","realized":"blue","return":"amber","pending":"amber","completed":"green","verified":"green","pilot":"blue","added":"gray","cancelled":"gray","inconclusive":"amber"}.get(value,"gray")
     return f'<span class="badge {style}">{e(label if label is not None else billing_label(value))}</span>'
 
 
@@ -306,7 +306,7 @@ def render(service, page, csrf, query, *, license_id="", issued=None, message=""
     return layout("Panel administratora",page,content,csrf)
 
 
-PRINTER_LABELS = {"added":"Dodana","pilot":"Test fizyczny","verified":"Zweryfikowana","review":"Wymaga ponownego testu"}
+PRINTER_LABELS = {"added":"Dodana","pilot":"Testowana","verified":"Przetestowana"}
 PILOT_LABELS = {"active":"W toku","verified":"Zweryfikowany","cancelled":"Anulowany","inconclusive":"Bez pełnej weryfikacji"}
 
 

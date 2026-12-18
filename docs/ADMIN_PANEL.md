@@ -1,4 +1,4 @@
-# Lokalny panel administratora (0.11.0)
+# Lokalny panel administratora (0.11.1)
 
 Panel jest osobną aplikacją, nie częścią publicznego API klienta. Działa tylko na Ubuntu na adresie `http://127.0.0.1:8765`. Nie dodawać go do nginx ani przekierowywać portu 8765. Nie używać HTTP na adresie LAN. Dostęp do komputera Ubuntu nadal powinien być chroniony.
 
