@@ -7,7 +7,11 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
-from printer_core.models import PrinterIdentity
+from printer_core.models import PrinterIdentity, ServiceError
+from printer_license.common import ApiError
+from printer_license.backup import snapshot
+import sqlite3
+import contextlib
 from printer_license.admin import create_app, password_record, COOKIE
 from printer_license.service import LicenseService
 
@@ -48,7 +52,7 @@ class AdminTests(unittest.TestCase):
                                 headers={"Origin":"http://127.0.0.1:8765","Sec-Fetch-Site":"same-origin"})
 
     def test_auth_csrf_host_and_headers(self):
-        for path in ("/","/licenses","/operations","/complaints","/license/abcd"):
+        for path in ("/","/licenses","/operations","/complaints","/reservations","/license/abcd"):
             self.assertEqual(self.client.get(path).headers["location"],"/login")
         self.assertEqual(self.client.post("/action",data={"action":"issue"}).status_code,303)
         self.assertEqual(self.client.get("/login",headers={"host":"example.com"}).status_code,403)
@@ -128,17 +132,128 @@ class AdminTests(unittest.TestCase):
         a=self.service.authorize(lic["key"],{"operation_id":p["operation_id"],"confirm_serial":ident.serial,
              "absorber_serviced":True,"observed":[{"address":x["address"],"value":x["target"]^1} for x in p["steps"]]})
         self.login()
-        self.assertIn("allegro:REKLAMACJA",self.client.get("/complaints").text)
+        self.assertIn("allegro:REKLAMACJA",self.client.get("/reservations").text)
         values={"action":"resolve","operation_id":a["operation_id"],"decision":"release","reason":"potwierdzony brak resetu","confirm":"yes"}
-        r=self.action("/complaints",**values)
+        r=self.action("/reservations",**values)
         self.assertIn("Plan może być jeszcze wykonywany",r.text)
         self.assertEqual(self.service.balance(lic["key"])["reserved_credits"],1)
         self.service.report(lic["key"],{"operation_id":a["operation_id"],"state":"interrupted","verified_changes":0,"observed":None})
-        r=self.action("/complaints",**values)
+        r=self.action("/reservations",**values)
         self.assertIn("Rozliczono rezerwację",r.text)
         self.assertEqual(self.service.balance(lic["key"])["credits_remaining"],2)
-        self.assertNotIn("allegro:REKLAMACJA",self.client.get("/complaints").text)
+        self.assertNotIn("allegro:REKLAMACJA",self.client.get("/reservations").text)
         self.assertIn("Zwrócone",self.client.get("/operations?state=released").text)
+
+    def _authorize_sandbox(self, lic):
+        ident=PrinterIdentity("L3160 Series","SIMULATED-0001",firmware=None)
+        p=self.service.prepare(lic["key"],{"request_id":uuid4().hex,"mode":"sandbox","device":dataclasses.asdict(ident)})
+        return self.service.authorize(lic["key"],{"operation_id":p["operation_id"],"confirm_serial":ident.serial,
+                 "absorber_serviced":True,"observed":[{"address":x["address"],"value":x["target"]^1} for x in p["steps"]]})
+
+    def test_status_uses_settled_credits_not_held(self):
+        lic=self.service.issue_key("sandbox",1,order_ref="allegro:STATUS")
+        self.login()
+        self.assertIn("allegro:STATUS",self.client.get("/licenses?state=active").text)
+        a=self._authorize_sandbox(lic)
+        self.assertIn("allegro:STATUS",self.client.get("/licenses?state=active").text)
+        self.assertNotIn("allegro:STATUS",self.client.get("/licenses?state=realized").text)
+        self.service.report(lic["key"],{"operation_id":a["operation_id"],"state":"memory_verified",
+             "verified_changes":sum(x["write_frame"] is not None for x in a["steps"]),
+             "observed":[{"address":x["address"],"value":x["after"]} for x in a["steps"]]})
+        self.assertIn("allegro:STATUS",self.client.get("/licenses?state=realized").text)
+        self.assertNotIn("allegro:STATUS",self.client.get("/licenses?state=active").text)
+        self.service.topup(lic["license_id"],1)
+        self.assertIn("allegro:STATUS",self.client.get("/licenses?state=active").text)
+        self.service.revoke(lic["license_id"])
+        self.assertIn("allegro:STATUS",self.client.get("/licenses?state=revoked").text)
+
+    def test_return_flow_blocks_preserves_ledger_and_keeps_history(self):
+        lic=self.service.issue_key("sandbox",2,order_ref="allegro:ZWROT")
+        lid=lic["license_id"]
+        other=self.service.issue_key("live",1,order_ref="allegro:INNA")
+        path="/license/"+lid
+        self.login()
+        self.assertIn("Zgłoś zwrot",self.client.get(path).text)
+        self.assertNotIn("allegro:ZWROT",self.client.get("/complaints").text)
+        values={"action":"request_return","license_id":lid,"reason":"Klient zrezygnował <test>"}
+        self.action(path,**values)
+        self.assertEqual(self.service.balance(lic["key"])["credits_remaining"],2)
+        r=self.action(path,**values,confirm="yes")
+        self.assertIn("Dodano zgłoszenie zwrotu",r.text)
+        self.assertIn("Klient zrezygnował &lt;test&gt;",r.text)
+        self.assertIn("allegro:ZWROT",self.client.get("/complaints?state=pending").text)
+        self.assertNotIn("allegro:ZWROT",self.client.get("/complaints?state=completed").text)
+        self.assertIn("allegro:ZWROT",self.client.get("/licenses?state=return").text)
+        self.assertNotIn("allegro:ZWROT",self.client.get("/licenses?state=revoked").text)
+        self.assertNotIn("allegro:ZWROT",self.client.get("/licenses?state=active").text)
+        self.assertNotIn("allegro:INNA",self.client.get("/complaints").text)
+        self.assertNotIn("Doładuj licencję",self.client.get(path).text)
+        with self.assertRaises(ApiError):
+            self.service.balance(lic["key"])
+        with self.assertRaises(ServiceError):
+            self.service.topup(lid,1)
+        with self.assertRaises(ApiError):
+            self._authorize_sandbox(lic)
+        duplicate=self.action(path,**values,confirm="yes")
+        self.assertIn("ma już zgłoszenie",duplicate.text)
+        # Completion is a bookkeeping action only, not a financial transaction.
+        complete={"action":"complete_return","license_id":lid,"completion_note":"Potwierdzono zwrot"}
+        self.action("/complaints",**complete)
+        self.assertIn("allegro:ZWROT",self.client.get("/complaints?state=pending").text)
+        self.action("/complaints",**complete,confirm="yes")
+        self.assertNotIn("allegro:ZWROT",self.client.get("/complaints?state=pending").text)
+        r=self.client.get("/complaints?state=completed")
+        self.assertIn("allegro:ZWROT",r.text)
+        self.assertIn("Potwierdzono zwrot",r.text)
+        self.assertIn("allegro:ZWROT",self.client.get("/licenses?state=return").text)
+        keys={x["id"]:x for x in self.service.list_keys()}
+        self.assertEqual(keys[lid]["credits_remaining"],2)
+        self.assertEqual(keys[lid]["active"],0)
+        self.assertEqual(keys[other["license_id"]]["active"],1)
+        with contextlib.closing(self.service._connect()) as db:
+            rows=db.execute("SELECT delta,reason FROM ledger WHERE license_id=? ORDER BY id",(lid,)).fetchall()
+            self.assertEqual([tuple(r) for r in rows],[(2,"issued_key"),(0,"return_requested"),(0,"return_completed")])
+        copy=snapshot(self.service.db,self.service.db.with_name("backup.sqlite3"))
+        with sqlite3.connect(copy) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],2)
+            self.assertEqual(db.execute("SELECT state FROM admin_returns WHERE license_id=?",(lid,)).fetchone()[0],"completed")
+
+    def test_return_of_exhausted_or_manually_inactive_license(self):
+        exhausted=self.service.issue_key("sandbox",1,order_ref="allegro:USED")
+        a=self._authorize_sandbox(exhausted)
+        self.service.report(exhausted["key"],{"operation_id":a["operation_id"],"state":"memory_verified",
+             "verified_changes":sum(x["write_frame"] is not None for x in a["steps"]),
+             "observed":[{"address":x["address"],"value":x["after"]} for x in a["steps"]]})
+        inactive=self.service.issue_key("live",1,order_ref="allegro:INACTIVE")
+        self.service.revoke(inactive["license_id"])
+        self.login()
+        self.assertIn("allegro:USED",self.client.get("/licenses?state=realized").text)
+        self.assertIn("allegro:INACTIVE",self.client.get("/licenses?state=revoked").text)
+        for lic in (exhausted,inactive):
+            path="/license/"+lic["license_id"]
+            self.assertIn("Zgłoś zwrot",self.client.get(path).text)
+            self.action(path,action="request_return",license_id=lic["license_id"],reason="Reklamacja",confirm="yes")
+        r=self.client.get("/licenses?state=return")
+        self.assertIn("allegro:USED",r.text)
+        self.assertIn("allegro:INACTIVE",r.text)
+        self.assertNotIn("allegro:USED",self.client.get("/licenses?state=realized").text)
+        used=next(x for x in self.service.list_keys() if x["id"]==exhausted["license_id"])
+        self.assertEqual((used["credits_remaining"],used["spent_credits"]),(0,1))
+
+    def test_return_with_held_operation_does_not_change_reset_reservation(self):
+        lic=self.service.issue_key("sandbox",2,order_ref="allegro:HELD")
+        a=self._authorize_sandbox(lic)
+        self.login()
+        self.action("/license/"+lic["license_id"],action="request_return",license_id=lic["license_id"],
+                    reason="Zwrot",confirm="yes")
+        self.assertIn("allegro:HELD",self.client.get("/reservations").text)
+        self.assertIn("allegro:HELD",self.client.get("/complaints").text)
+        # The old, independent reset service can still record the result of an already authorized reset.
+        r=self.service.report(lic["key"],{"operation_id":a["operation_id"],"state":"interrupted","verified_changes":0,"observed":None})
+        self.assertEqual(r["billing_state"],"released")
+        self.assertNotIn("allegro:HELD",self.client.get("/reservations").text)
+        self.assertIn("allegro:HELD",self.client.get("/complaints").text)
+        self.assertEqual(self.service.list_keys()[0]["credits_remaining"],2)
 
     def test_expiry_and_logout(self):
         r=self.login()

@@ -1,12 +1,12 @@
-v0.8.1 — automated verification
+v0.9.0 — automated verification
 Command: PYTHONPATH=<PySide6 dependencies> QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
-Ran 150 tests in 9.537s
+Ran 154 tests in 11.519s
 OK (skipped=1: AF_UNIX unavailable in this execution environment)
 
-Admin panel tests: authentication, CSRF, host/origin restrictions, one-time code issue,
-duplicate order protection, license search, raw code not persisted, topup, revocation,
-reclamation release, active-plan protection, session expiry/logout, login rate limiting.
-Regression: response Referrer-Policy is same-origin; valid same-origin POSTs for both
-127.0.0.1 and localhost succeed; null and foreign origins fail. Browser behavior is
-verified by HTTP regression tests; actual Chromium on Ubuntu needs retesting.
-No live Ubuntu systemd deployment or physical printer writes were performed.
+New coverage: automatic realized status only after all available credits are spent
+and no credit is held; topup and manual revocation; confirmed return request,
+duplicate protection, pending/completed tracking, filtering, blocked license,
+unchanged ledger balances and unrelated licenses, snapshot compatibility (schema 2),
+existing reservation/report workflow after a return, and returns of exhausted or manually inactive licenses.
+Browser login regression (same-origin) remains covered. No live systemd deployment,
+Allegro transaction, physical printer write, or visual browser verification performed.

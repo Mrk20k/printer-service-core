@@ -17,6 +17,7 @@ from urllib.parse import parse_qs
 
 from printer_core.models import ServiceError
 from .service import LicenseService
+from .admin_returns import AdminReturns
 from . import admin_views as views
 
 PORT = 8765
@@ -137,6 +138,7 @@ def create_app(service, record, *, clock=time.monotonic):
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     sessions = Sessions(record, clock)
+    returns = AdminReturns(service)
     static = Path(__file__).with_name("admin_static")
 
     @app.middleware("http")
@@ -216,6 +218,7 @@ def create_app(service, record, *, clock=time.monotonic):
     @app.get("/licenses")
     @app.get("/operations")
     @app.get("/complaints")
+    @app.get("/reservations")
     @app.get("/license/{license_id}")
     def dashboard(request: Request, license_id: str = ""):
         session = sessions.get(request.cookies.get(COOKIE))
@@ -242,7 +245,8 @@ def create_app(service, record, *, clock=time.monotonic):
             response = RedirectResponse("/login", 303)
             response.delete_cookie(COOKIE)
             return response
-        page = "complaints" if name == "resolve" else "licenses"
+        page = ("reservations" if name == "resolve" else "complaints"
+                if name in ("request_return", "complete_return") else "licenses")
 
         def mutate():
             if name == "issue":
@@ -254,6 +258,12 @@ def create_app(service, record, *, clock=time.monotonic):
             if name == "revoke" and values.get("confirm") == "yes":
                 service.revoke(values.get("license_id"))
                 return "Licencja została dezaktywowana."
+            if name == "request_return" and values.get("confirm") == "yes":
+                returns.request(values.get("license_id"), values.get("reason",""))
+                return "Dodano zgłoszenie zwrotu. Licencja została zablokowana."
+            if name == "complete_return" and values.get("confirm") == "yes":
+                returns.complete(values.get("license_id"), values.get("completion_note",""))
+                return "Zwrot oznaczono jako zrealizowany."
             if name == "resolve" and values.get("confirm") == "yes":
                 result = service.resolve(values.get("operation_id"), values.get("decision"), values.get("reason",""))
                 return "Rozliczono rezerwację: " + views.billing_label(result["billing_state"])
