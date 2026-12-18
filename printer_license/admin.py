@@ -149,7 +149,9 @@ def create_app(service, record, *, clock=time.monotonic):
             response = await call_next(request)
         response.headers.update({
             "Cache-Control":"no-store", "Pragma":"no-cache", "X-Content-Type-Options":"nosniff",
-            "X-Frame-Options":"DENY", "Referrer-Policy":"no-referrer",
+            # "no-referrer" turns an ordinary browser form POST's Origin into "null".
+            # Keep same-origin form submissions working without leaking referrers off-origin.
+            "X-Frame-Options":"DENY", "Referrer-Policy":"same-origin",
             "Content-Security-Policy":"default-src 'none'; style-src 'self'; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
         })
         return response

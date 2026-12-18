@@ -36,14 +36,16 @@ class AdminTests(unittest.TestCase):
         self.assertIn("HttpOnly",r.headers["set-cookie"])
         self.assertIn("SameSite=strict",r.headers["set-cookie"])
         previous=self.client.cookies.get(COOKIE)
-        r=self.client.post("/login",data={"csrf":self.token(r),"password":self.password})
+        r=self.client.post("/login",data={"csrf":self.token(r),"password":self.password},
+                           headers={"Origin":"http://127.0.0.1:8765","Sec-Fetch-Site":"same-origin"})
         self.assertEqual(r.status_code,303)
         self.assertNotEqual(previous,self.client.cookies.get(COOKIE))
         return self.client.get("/")
 
     def action(self, page="/licenses", **values):
         csrf=self.token(self.client.get(page))
-        return self.client.post("/action",data={"csrf":csrf,**values})
+        return self.client.post("/action",data={"csrf":csrf,**values},
+                                headers={"Origin":"http://127.0.0.1:8765","Sec-Fetch-Site":"same-origin"})
 
     def test_auth_csrf_host_and_headers(self):
         for path in ("/","/licenses","/operations","/complaints","/license/abcd"):
@@ -61,6 +63,29 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(self.service.list_keys(),[])
         self.assertEqual(self.client.get("/style.css").status_code,200)
         self.assertEqual(self.client.get("/admin.js").status_code,200)
+
+    def test_browser_form_origin_referrer_policy_regression(self):
+        for host in ("127.0.0.1:8765", "localhost:8765"):
+            with self.subTest(host=host), TestClient(
+                    create_app(self.service,self.record,clock=lambda:self.now),
+                    base_url="http://"+host,follow_redirects=False) as browser:
+                page=browser.get("/login")
+                # no-referrer caused Chromium's native POST to carry Origin: null.
+                self.assertEqual(page.headers["Referrer-Policy"],"same-origin")
+                payload={"csrf":self.token(page),"password":self.password}
+                for origin in ("null","http://evil.example","http://"+host+":1234"):
+                    rejected=browser.post("/login",data=payload,headers={"Origin":origin})
+                    self.assertEqual(rejected.status_code,403)
+                headers={"Origin":"http://"+host,"Sec-Fetch-Site":"same-origin",
+                         "Referer":"http://"+host+"/login"}
+                logged=browser.post("/login",data=payload,headers=headers)
+                self.assertEqual(logged.status_code,303)
+                page=browser.get("/licenses")
+                self.assertEqual(page.headers["Referrer-Policy"],"same-origin")
+                issue={"csrf":self.token(page),"action":"issue","kind":"sandbox","credits":"1"}
+                self.assertEqual(browser.post("/action",data=issue,headers={"Origin":"null"}).status_code,403)
+                self.assertEqual(browser.post("/action",data=issue,headers=headers).status_code,200)
+        self.assertEqual(len(self.service.list_keys()),2)
 
     def test_issue_once_duplicate_order_search_and_no_key_in_history(self):
         self.login()
