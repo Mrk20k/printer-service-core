@@ -19,6 +19,11 @@ from .common import (API_VERSION, MAX_STEPS, ApiError, SandboxProfiles, canonica
                      exact_fields, hex_id, identity_from_dict, identity_dict,
                      mode_value, safe_text)
 
+# Only hardware-verified profiles may authorize live operations. Adding a
+# compatible model is a server-side release decision, never inferred from
+# candidate profiles or from the client's claim about compatibility.
+VERIFIED_LIVE_MODELS = frozenset({"L3160"})
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS licenses (
  id TEXT PRIMARY KEY, digest TEXT NOT NULL UNIQUE,
@@ -284,7 +289,7 @@ class LicenseService:
             if not self.allow_live:
                 raise ApiError(403, "Serwer nie zezwala na operacje na fizycznych drukarkach.")
             # This is the one hardware model with a confirmed persistent write.
-            if normalize(identity.model) != "L3160" or identity.serial.startswith("SIMULATED-"):
+            if normalize(identity.model) not in VERIFIED_LIVE_MODELS or identity.serial.startswith("SIMULATED-"):
                 raise ApiError(400, "Model nie znajduje się na liście zweryfikowanych profili live.")
             if self.profiles is None:
                 self.profiles = TomlProfiles()

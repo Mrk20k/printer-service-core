@@ -6,6 +6,7 @@ import os
 
 from printer_core.journal import JsonlJournal
 from printer_core.models import ServiceError
+from printer_core.profiles import normalize
 from printer_core.snmp import SnmpTransport
 from printer_core.transports import Simulator, UsbD4Transport
 from .client import HttpApi, LicensedClient
@@ -73,9 +74,13 @@ class DesktopController:
     @contextmanager
     def _client(self, settings):
         api = self._api(settings)
-        if settings.model != "L3160" or settings.transport not in ("sim", "snmp", "usb"):
-            raise ServiceError("Aplikacja obsługuje L3160 przez Wi-Fi, USB lub symulator.")
+        # Only the server may approve a physical model/profile. The local
+        # transport and the device identity must still pass all safety checks.
+        if not normalize(settings.model) or settings.transport not in ("sim", "snmp", "usb"):
+            raise ServiceError("Nieznany model lub typ połączenia.")
         if settings.transport == "sim":
+            if normalize(settings.model) != "L3160":
+                raise ServiceError("Dostępny jest symulator Epson L3160.")
             if not settings.key.startswith("PSC-S-"):
                 raise ServiceError("Symulator wymaga klucza testowego (PSC-S).")
         elif not api.secure or not settings.key.startswith("PSC-L-"):
@@ -102,7 +107,7 @@ class DesktopController:
                 if expected_serial is not None and plan["device"]["serial"] != expected_serial:
                     raise ServiceError("Wybrana drukarka zmieniła się. Wyszukaj ją ponownie.")
                 plans.append(plan)
-            client.reset(settings.model, on_plan=check)
+            client.reset(settings.model, expected_serial=expected_serial, on_plan=check)
         plan = plans[0]
         return Preview(settings, plan_signature(plan), plan["operation_id"],
                        plan["credits_remaining"])
@@ -128,6 +133,7 @@ class DesktopController:
             return client.reset(settings.model, apply=True,
                                 absorber_serviced=physically_replaced,
                                 confirm_serial=preview.device["serial"],
+                                expected_serial=preview.device["serial"],
                                 on_plan=guard)
 
     def confirm(self, settings, operation_id, *, restart_confirmed=False):

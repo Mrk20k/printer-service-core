@@ -16,6 +16,7 @@ from urllib.request import (HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Req
                             build_opener)
 from uuid import uuid4
 
+from printer_core import __version__
 from printer_core.engine import now
 from printer_core.journal import JsonlJournal
 from printer_core.models import ServiceError
@@ -78,7 +79,8 @@ class HttpApi:
 
     def request(self, method, path, body=None):
         data = None if body is None else json.dumps(body, separators=(",", ":")).encode("utf-8")
-        headers = {"Authorization": "Bearer " + self.key, "Accept": "application/json"}
+        headers = {"Authorization": "Bearer " + self.key, "Accept": "application/json",
+                   "User-Agent": f"PrinterPampersReset/{__version__} (Desktop; API/{API_VERSION})"}
         if data is not None:
             headers["Content-Type"] = "application/json"
         request = Request(self.base + path, data=data, method=method, headers=headers)
@@ -236,8 +238,10 @@ class LicensedClient:
         return result
 
     def reset(self, expected_model, *, apply=False, absorber_serviced=False, confirm_serial="",
-              request_id=None, on_plan=lambda plan: None):
+              request_id=None, expected_serial=None, on_plan=lambda plan: None):
         ident = self._identity(expected_model)
+        if expected_serial is not None and ident.serial != expected_serial:
+            raise ServiceError("Dane drukarki zmieniły się. Wyszukaj ją ponownie.")
         mode = "sandbox" if self.transport.simulated else "live"
         if mode == "live" and not self.api.secure:
             raise ServiceError("Fizyczne operacje wymagają HTTPS.")
@@ -371,8 +375,6 @@ def main(argv=None):
                 raise ServiceError("Fizyczne urządzenie wymaga HTTPS i klucza live.")
             if a.apply and not (a.absorber_serviced and a.confirm_serial):
                 raise ServiceError("Przed zapisem potwierdź obsługę absorbera i numer seryjny.")
-            if normalize(a.model) != "L3160":
-                raise ServiceError("Na tym etapie live obsługuje L3160.")
             if a.transport == "snmp":
                 if not a.ip:
                     p.error("SNMP wymaga --ip.")
