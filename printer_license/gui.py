@@ -17,10 +17,13 @@ from .desktop import DesktopController, Settings
 from .discovery import Device, discover_usb, discover_wifi
 from .pending import Pending, PendingStore
 
-TITLE = "Printer Service"
-WARNING = ("Reset licznika nie usuwa zużytego tuszu z drukarki.\n\n"
-           "Przed resetem absorber (pampers) musi zostać fizycznie wymieniony. "
-           "Reset bez wymiany grozi wyciekiem tuszu lub uszkodzeniem drukarki.")
+TITLE = "Printer Pampers Reset"
+
+
+WARNING = ("UWAGA \n\n"
+           "Resetowanie licznika absorbera powinno zostać poprzedzone fizyczną wymianą absorbera (pampersa). \n\n"
+           
+           "Twórca oprogramowania nie ponosi odpowiedzialności za skutki niewłaściwego użycia. \n\n")
 STYLE = """
 QWidget { background: #ffffff; color: #172c3a; font-size: 15px; }
 QFrame#header { background: #a7deea; }
@@ -155,7 +158,7 @@ class Window(QWidget):
         body.addSpacing(9)
         footer = QLabel(
             f"W razie problemów napisz: {support}" if support else
-            "W razie problemów skontaktuj się ze sprzedawcą na Allegro.", objectName="footer")
+            "W przypadku nieprawidłowego działania oprogramowania skontaktuj się ze sprzedawcą za pośrednictwem Allegro lub wyślij wiadomość na adres printerpampersreset@gmail.com", objectName="footer")
         footer.setTextFormat(Qt.TextFormat.PlainText)
         footer.setWordWrap(True)
         body.addWidget(footer)
