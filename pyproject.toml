@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "printer-service-core"
-version = "0.7.1"
+version = "0.8.0"
 description = "Modular Epson waste ink service engine"
 requires-python = ">=3.11"
 license = {text = "AGPL-3.0-or-later"}
@@ -23,3 +23,4 @@ printer-service-ui = "printer_license.gui:main"
 packages = ["printer_core", "printer_license", "reinkpy"]
 [tool.setuptools.package-data]
 reinkpy = ["epson.toml"]
+printer_license = ["admin_static/*.css", "admin_static/*.js"]

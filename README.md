@@ -1,4 +1,4 @@
-# Printer Service Core — v0.7.1
+# Printer Service Core — v0.8.0
 
 Prototyp silnika serwisowego Epson z trybem laboratoryjnym. Nie wymaga serwera WIC, nie modyfikuje WIC i nie wykorzystuje jego kodu ani danych. Wersja źródłowa Python 3.11+ (testowana offline na Python 3.12). Projekt zawiera oryginalną bazę i transport D4 ReInkPy na licencji AGPL-3.0-or-later; patrz LICENSE i UPSTREAM.md. Jest to wersja developerska, a nie gotowy produkt zamknięty lub certyfikowane narzędzie serwisowe.
 
@@ -199,3 +199,7 @@ Wersja 0.4.0 zawiera odrębny licencjonowany przepływ z generatorem komend na s
 `tests/test_core.py` sprawdza m.in. porównanie ramek z opublikowaną dokumentacją EPSON-CTRL, symulowane zapisy dla sześciu modeli, ochronę przed wyborem innego modelu, brak zapisu bez potwierdzenia, błąd odczytu, ignorowany zapis, awarię łącza, walidację odpowiedzi SNMP, blokadę niezweryfikowanej procedury końcowej i test rozszerzalności profilu.
 
 `tests/test_lab.py` sprawdza pełny cykl L3160, brak połączenia ze sprzętem w trybie syntetycznym, integralność kopii, odrzucanie niezgodnych tożsamości i profili, przerwany zapis, blokady przywracania i dekoder ST2.
+
+## Lokalny panel administratora
+
+Panel webowy na Ubuntu (osobna usługa, dostęp tylko z localhost): [instrukcja instalacji i obsługi](docs/ADMIN_PANEL.md).
